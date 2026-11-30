@@ -5494,6 +5494,92 @@ pre.block__editable {
   content: attr(data-label);
 }
 
+/* An inline TeX equation renders inside an open Shadow Root so its light DOM
+   remains the single invisible character required by caret arithmetic. Clear
+   mention pseudo-elements so no stray glyphs appear on the host span. */
+.mention[data-mention="math"] {
+  display: inline-flex;
+  align-items: baseline;
+  padding: 1px 4px;
+  margin: 0 1px;
+  border-radius: var(--r-xs);
+  vertical-align: baseline;
+}
+
+.mention[data-mention="math"]::before,
+.mention[data-mention="math"]::after {
+  content: none;
+}
+
+/* Inline equation popover. */
+.math-popover {
+  display: flex;
+  width: 320px;
+  max-width: calc(100vw - 24px);
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+}
+
+.math-popover__input {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: var(--fill);
+  color: var(--ink);
+  font-family: var(--notes-font-code);
+  font-size: 13px;
+  line-height: 1.45;
+  outline: 0;
+  resize: vertical;
+}
+
+.math-popover__input:focus {
+  box-shadow: inset 0 0 0 1px var(--blue);
+}
+
+.math-popover__preview {
+  display: flex;
+  min-height: 36px;
+  max-height: 120px;
+  align-items: center;
+  padding: 6px 9px;
+  border-radius: var(--r-sm);
+  background: var(--fill);
+  color: var(--ink);
+  overflow: auto hidden;
+}
+
+.math-popover__preview .katex-error {
+  color: var(--text-red) !important;
+  font-family: var(--notes-font-code);
+  font-size: 12.5px;
+}
+
+.math-popover__preview--pending {
+  color: var(--ink-2);
+  font-family: var(--notes-font-code);
+  font-size: 13px;
+}
+
+.math-popover__preview--empty {
+  color: var(--ink-4);
+  font-family: var(--notes-font-code);
+  font-size: 13px;
+}
+
+.math-popover__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.math-popover__done {
+  margin-left: auto;
+}
+
 .mention-menu {
   width: 300px;
 }

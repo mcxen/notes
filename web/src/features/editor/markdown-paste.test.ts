@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { orderedBlocks } from "../../core/block-tree";
 import { inlinePlainText } from "../../core/inline-content";
 import { markdownToFragment } from "./adapters";
-import { chooseWebOrMarkdownFragment, textToFragment } from "./block-clipboard";
+import { chooseWebOrMarkdownFragment, plainTextToFragment, textToFragment } from "./block-clipboard";
 import { htmlToFragment, MAX_PASTED_IMAGES } from "./html-paste";
 
 let counter = 0;
@@ -104,5 +104,19 @@ describe("pasting Markdown-like text", () => {
     const richHtml = htmlToFragment('<h1>Heading</h1><p><strong>Bold</strong> ![not](https://example.com/a.png)</p>', id);
     const chosenRich = chooseWebOrMarkdownFragment(richHtml, mdFrag)!;
     expect(chosenRich).toBe(richHtml);
+  });
+
+  it("keeps plainTextToFragment unformatted without interpreting Markdown or equations", () => {
+    counter = 0;
+    expect(plainTextToFragment("single plain line", id)).toBeNull();
+    const fragment = plainTextToFragment("# Heading\n**Bold** and $x^2$\n- bullet", id)!;
+    expect(fragment.images).toEqual([]);
+    const blocks = orderedBlocks(fragment.tree);
+    expect(blocks.map((block) => block.kind)).toEqual(["text", "text", "text"]);
+    expect(blocks.map((block) => block.content)).toEqual([
+      [{ text: "# Heading" }],
+      [{ text: "**Bold** and $x^2$" }],
+      [{ text: "- bullet" }],
+    ]);
   });
 });

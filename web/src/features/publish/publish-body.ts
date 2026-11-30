@@ -12,7 +12,7 @@ export interface BodyContext {
   addressOf(pageId: string): string | null;
   /** Where a file of a page is on the worker, or null when it is not sent. */
   fileRef: FileRef | undefined;
-  hooks?: Pick<HtmlHooks, "math" | "diagram">;
+  hooks?: Pick<HtmlHooks, "math" | "inlineMath" | "diagram">;
 }
 
 export interface PublishedBody {

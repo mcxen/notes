@@ -4,7 +4,7 @@ import type { InlineContent, InlineMarks } from "../../core/types";
 
 /* What says which page or date a mention is. How it looks — its label and
    icon — is drawn afresh from the workspace, never read back. */
-const MENTION_KINDS = new Set(["page", "date", "image"]);
+const MENTION_KINDS = new Set(["page", "date", "image", "math"]);
 
 /** Where a caret at `offset` in `before` belongs once the text is `after`:
  *  in place when the change is past it, shifted when the change is before it,
@@ -25,9 +25,16 @@ function markOf(element: Element): InlineMarks | undefined {
     case "STRONG": return { bold: true };
     case "I":
     case "EM": return { italic: true };
-    case "U": return { underline: true };
-    case "S": return { strike: true };
-    case "CODE": return { code: true };
+    case "U":
+    case "INS": return { underline: true };
+    case "S":
+    case "DEL":
+    case "STRIKE": return { strike: true };
+    case "CODE":
+    case "KBD":
+    case "SAMP":
+    case "TT": return { code: true };
+    case "MARK": return { color: "yellow_background" };
     case "A": {
       const href = element.getAttribute("href") ?? "";
       return isKeptLink(href) ? { link: href } : undefined;

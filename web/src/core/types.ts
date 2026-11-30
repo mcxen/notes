@@ -46,7 +46,8 @@ export type InlineMarks = {
 };
 
 /** A reference drawn among the words as one token that cannot be broken
- *  into: a page, by its title as it is now, a date, or a picture. */
+ *  into: a page, by its title as it is now, a date, a picture, or an inline
+ *  TeX equation. */
 export type Mention =
   /** A page — and a block, which is a page. Shown (`expanded`), its content
    *  is drawn here, and edited here exactly as where it lives; `locked` keeps
@@ -57,7 +58,9 @@ export type Mention =
   /** A picture in the words, as Google Docs has one "in line": it stands on
    *  the line like a large letter, `width` CSS pixels wide (its own width,
    *  within the column, when unset). */
-  | { kind: "image"; file: StoredFile; width?: number };
+  | { kind: "image"; file: StoredFile; width?: number }
+  /** An inline TeX equation drawn in the line with KaTeX, stored by source. */
+  | { kind: "math"; tex: string };
 
 export interface InlineRun {
   text: string;

@@ -118,6 +118,14 @@ export function caretOffset(element: HTMLElement): number {
   return rangeToOffset(element, range.endContainer, range.endOffset);
 }
 
+/** Converts a DOM caret point from `caretPointFromViewport` into a plain-text
+ *  character offset within its block's editable, or null when outside. */
+export function caretPointOffset(root: HTMLElement, point: DomCaretPoint): number | null {
+  const editable = editableWithin(root, point.blockId);
+  if (!editable || !editable.contains(point.node)) return null;
+  return rangeToOffset(editable, point.node, point.offset);
+}
+
 export function selectionOffsets(element: HTMLElement): { start: number; end: number } | null {
   const selection = window.getSelection();
   if (!selection?.rangeCount) return null;

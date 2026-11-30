@@ -3,18 +3,20 @@ import { t } from "../../i18n";
 import { caretAnchor } from "../../hooks/useAnchoredPosition";
 import { createId } from "../../core/ids";
 import {
+  concatInlineContent,
   inlineFromText,
   inlinePlainText,
   insertMention,
   isWebAddress,
   replaceRange,
   sliceInlineContent,
+  splitInlineContent,
 } from "../../core/inline-content";
-import type { Block, BlockMutation, InlineContent, Mention } from "../../core/types";
+import type { Block, BlockMutation, BlockTree, InlineContent, Mention } from "../../core/types";
 import type { HistoryFocus } from "../../core/workspace-history";
 import { markdownShortcut } from "./adapters";
 import { isSourceBlock } from "./block-registry";
-import { readBlocks } from "./block-clipboard";
+import { plainTextToFragment, readBlocks, type CopiedBlocks } from "./block-clipboard";
 import { codeLanguage, lastCodeLanguage, PLAIN_TEXT, rememberCodeLanguage } from "./code-highlight";
 import { detectCodeLanguage } from "./detect-language";
 import { consumeClipboardMatch, takeClipboardItem } from "./clipboard-store";
@@ -44,6 +46,7 @@ import { markFreshTable, tableEntryCell } from "./SimpleTable";
 import { markFresh } from "../database/fresh";
 import type { Editor, PendingFocus } from "./editor-state";
 import type { ImageSlot } from "./html-paste";
+import type { ClipboardPayload } from "../../platform/mygo";
 
 /** What a new Mermaid diagram starts as: a flowchart, to change. */
 const MERMAID_SAMPLE = "flowchart LR\n  A[Idea] --> B{Worth doing?}\n  B -- Yes --> C[Build it]\n  B -- No --> D[Write it down]";
@@ -166,7 +169,7 @@ export function blockTyping(editor: Editor & Pick<ReturnType<typeof useMedia>, "
         start: collapsedMarkdown.caret,
         force: true,
       });
-      resume.current = { blockId: block.id, ...collapsedMarkdown.resume };
+      resume.current = collapsedMarkdown.resume ? { blockId: block.id, ...collapsedMarkdown.resume } : null;
       setSlash(null);
       return;
     }
@@ -291,133 +294,223 @@ export function blockTyping(editor: Editor & Pick<ReturnType<typeof useMedia>, "
     return true;
   };
 
-  /* Pasting blocks at the caret: see `pasteFragment` for where each lands. A
-     selection across blocks goes first, as if deleted, and a code block takes
-     everything as its own text. One line of text is left to the browser, which
-     pastes it among the words like anything typed. */
-  const onBlockPaste = (block: Block, event: ClipboardEvent<HTMLElement>) => {
-    // Code and an equation take what is pasted as their own characters, lines
-    // and indentation intact — never as blocks, and never as the markup a
-    // browser would paste.
-    if (isSourceBlock(block.kind)) {
-      event.preventDefault();
-      const text = event.clipboardData.getData("text/plain").replace(/\r\n?/g, "\n");
-      const caret = caretOffset(event.currentTarget);
-      const range = selectionOffsets(event.currentTarget) ?? { start: caret, end: caret };
-      const code = inlinePlainText(block.content);
-      const next = code.slice(0, range.start) + text + code.slice(range.end);
-      /* Code pasted into a block that has no language yet — or one left
-         plain, with nothing in it — has its language read from the code. A
-         language the block was given stays: it was chosen. One step of undo
-         brings back the words and the language together. */
-      const unset = !block.language || (codeLanguage(block.language).id === PLAIN_TEXT && !code.trim());
-      const detected = block.kind === "code" && unset ? detectCodeLanguage(next) : null;
-      const pasted = detected
-        ? updateBlockFields(tree, block.id, { content: inlineFromText(next), language: detected })
-        : updateBlockContent(tree, block.id, inlineFromText(next));
-      execute(pasted, { id: block.id, start: range.start + text.length, force: true });
-      consumeClipboardMatch(text);
-      return;
+  const currentRangeForBlock = (targetBlock: Block, explicitRange?: { start: number; end: number }): { start: number; end: number } => {
+    if (explicitRange) return explicitRange;
+    const element = editableWithin(blocksRef.current, targetBlock.id);
+    if (element) {
+      const selected = selectionOffsets(element);
+      if (selected) return selected;
+      const caret = caretOffset(element);
+      return { start: caret, end: caret };
     }
-    // A picture or file on the clipboard — a screenshot, an image copied from
-    // a web page — is uploaded as a block. Copied text that also carries a
-    // picture of itself (a spreadsheet's cells) is pasted as the text.
-    const pastedFiles = [...event.clipboardData.files];
-    const pastedText = event.clipboardData.getData("text/plain").trim();
-    const pastedHtml = event.clipboardData.getData("text/html");
-    if (pastedFiles.length && !readBlocks(event.clipboardData)
-      && (!pastedText || (/<img\b/i.test(pastedHtml) && !pastedHtml.replace(/<[^>]*>/g, "").trim()))) {
-      event.preventDefault();
-      consumeClipboardMatch("");
-      /* Pictures stand among the words at the caret, as in Google Docs; an
-         empty line — a list item's too — takes them as its own. A file, or a
-         caption's caret, puts each on a line of its own after this one. */
-      const blank = !inlinePlainText(block.content) && (block.kind !== "file" || !block.file);
-      if (blank) {
-        void placeFiles(pastedFiles, { kind: "line", blockId: block.id, edge: "fill" });
-      } else if (block.kind === "file") {
-        void placeFiles(pastedFiles, { kind: "line", blockId: block.id, edge: "after" });
-      } else {
-        const caret = caretOffset(event.currentTarget);
-        const range = selectionOffsets(event.currentTarget) ?? { start: caret, end: caret };
-        void placeFiles(pastedFiles, { kind: "words", blockId: block.id, ...range });
-      }
-      return;
-    }
-    // A link to a page of this workspace — a block is a page — pasted on its
-    // own, mentions it: what Notion offers first for a page link.
-    const words = selectionOffsets(event.currentTarget);
-    const linked = pageFromLink(event.clipboardData.getData("text/plain"), pagesRef.current, window.location);
-    if (linked && (!words || words.start === words.end) && !replaceSelection()) {
-      event.preventDefault();
-      consumeClipboardMatch(event.clipboardData.getData("text/plain"));
-      const caret = caretOffset(event.currentTarget);
-      const inserted = insertMention(block.content, caret, caret, { kind: "page", page_id: linked });
-      execute(updateBlockContent(tree, block.id, inserted.content), { id: block.id, start: inserted.caret, force: true });
-      return;
-    }
-    // A link pasted over selected words links them, as in Notion.
-    const url = event.clipboardData.getData("text/plain").trim();
-    if (words && words.start !== words.end && isWebAddress(url)) {
-      event.preventDefault();
-      consumeClipboardMatch(url);
-      applyMarkToBlocks([{ blockId: block.id, start: words.start, end: words.end }], "link", url);
-      return;
-    }
-    const pasted = pastedBlocks(event.clipboardData);
-    if (!pasted) {
-      const plain = event.clipboardData.getData("text/plain");
-      consumeClipboardMatch(plain);
-      const across = replaceSelection(linkifyContent(inlineFromText(plain)));
-      if (across) {
-        event.preventDefault();
-        runReplace(across);
-        return;
-      }
-      // One line holding a web address — pasted from the address bar, say —
-      // goes in with the address linked, as Notion pastes one. Any other line
-      // is left to the browser, which pastes it among the words like typing.
-      const range = words ?? { start: caretOffset(event.currentTarget), end: caretOffset(event.currentTarget) };
-      const line = plain.replace(/\r?\n$/, "");
-      const inserted = replaceRange(block.content, range.start, range.end, line);
-      const withLinks = linkifyContent(inserted, range.start, range.start + line.length);
-      if (withLinks !== inserted && !/\n/.test(line)) {
-        event.preventDefault();
-        execute(updateBlockContent(tree, block.id, withLinks), { id: block.id, start: range.start + line.length, force: true });
-        // A link that makes a card, pasted onto an empty line: its card is
-        // offered, the link kept if it is not taken.
-        const href = withLinks.find((run) => run.marks?.link)?.marks?.link;
-        if (href && !inlinePlainText(block.content).trim() && embedFromUrl(href) && lineIsOnlyLink({ ...block, content: withLinks }, href)) {
-          offerCard(block.id, href);
-        }
-      }
-      return;
-    }
-    event.preventDefault();
-    let base = tree;
-    let cleared: BlockMutation[] = [];
-    let target = block.id;
-    const caret = caretOffset(event.currentTarget);
-    let range = selectionOffsets(event.currentTarget) ?? { start: caret, end: caret };
-    const across = replaceSelection();
-    if (across?.focus) {
-      base = applyEditorTransaction(tree, across);
-      cleared = across.mutations;
-      target = across.focus.id;
-      range = { start: across.focus.offset, end: across.focus.offset };
-    }
-    const transaction = pasteFragment(base, target, range, pasted.fragment, () => createId("block"));
-    if (!transaction) return;
-    adoptCutPages(pasted.incoming, pasted.fragment, target);
+    const end = inlinePlainText(targetBlock.content).length;
+    return { start: end, end };
+  };
+
+  const commitPastedFragment = (
+    base: BlockTree,
+    cleared: BlockMutation[],
+    targetId: string,
+    pasteRange: { start: number; end: number },
+    pasted: { incoming: CopiedBlocks | null; fragment: BlockTree; images: ImageSlot[] },
+    rawPlain: string,
+  ): boolean => {
+    const transaction = pasteFragment(base, targetId, pasteRange, pasted.fragment, () => createId("block"));
+    if (!transaction) return false;
+    adoptCutPages(pasted.incoming, pasted.fragment, targetId);
     setFormat(null);
     setSlash(null);
     const focus = transaction.focus;
     // The line the caret was in changed under it, and so may the block the
     // caret ends in: both are redrawn before the caret is placed.
-    if (focus) pendingTextSelection.current = { ranges: [{ blockId: focus.id, start: focus.offset, end: focus.offset }], forceIds: [target, focus.id] };
-    consumeClipboardMatch(event.clipboardData.getData("text/plain"));
+    if (focus) {
+      pendingTextSelection.current = {
+        ranges: [{ blockId: focus.id, start: focus.offset, end: focus.offset }],
+        forceIds: [targetId, focus.id],
+      };
+    }
+    consumeClipboardMatch(rawPlain);
     execute({ mutations: [...cleared, ...transaction.mutations] });
     settlePastedImages(pasted.images);
+    return true;
+  };
+
+  /** Pastes plain text at the caret or selection, removing every inline mark
+   *  and avoiding Markdown/link interpretation. */
+  const pastePlainText = (block: Block, text: string, targetRange?: { start: number; end: number }) => {
+    const live = latestTree();
+    const target = live.by_id[block.id] ?? block;
+    const range = currentRangeForBlock(target, targetRange);
+    if (isSourceBlock(target.kind)) {
+      const normalized = text.replace(/\r\n?/g, "\n");
+      const code = inlinePlainText(target.content);
+      const next = code.slice(0, range.start) + normalized + code.slice(range.end);
+      /* Code pasted into a block that has no language yet — or one left
+         plain, with nothing in it — has its language read from the code. A
+         language the block was given stays: it was chosen. One step of undo
+         brings back the words and the language together. */
+      const unset = !target.language || (codeLanguage(target.language).id === PLAIN_TEXT && !code.trim());
+      const detected = target.kind === "code" && unset ? detectCodeLanguage(next) : null;
+      const updated = detected
+        ? updateBlockFields(live, target.id, { content: inlineFromText(next), language: detected })
+        : updateBlockContent(live, target.id, inlineFromText(next));
+      execute(updated, { id: target.id, start: range.start + normalized.length, force: true });
+      consumeClipboardMatch(text);
+      return;
+    }
+
+    const fragment = plainTextToFragment(text, () => createId("block"));
+    if (fragment) {
+      let base = live;
+      let cleared: BlockMutation[] = [];
+      let targetId = target.id;
+      let pasteRange = range;
+      const across = replaceSelection();
+      if (across?.focus) {
+        base = applyEditorTransaction(live, across);
+        cleared = across.mutations;
+        targetId = across.focus.id;
+        pasteRange = { start: across.focus.offset, end: across.focus.offset };
+      }
+      commitPastedFragment(base, cleared, targetId, pasteRange, { incoming: null, fragment: fragment.tree, images: fragment.images }, text);
+      return;
+    }
+
+    const normalized = text.replace(/\r\n?/g, "\n").replace(/\n$/, "");
+    const line = /\n/.test(normalized) ? normalized.replace(/\n+/g, " ") : normalized;
+    const across = replaceSelection(inlineFromText(line));
+    if (across) {
+      consumeClipboardMatch(text);
+      runReplace(across);
+      return;
+    }
+    if (!line && range.start === range.end) return;
+    const [left] = splitInlineContent(target.content, range.start);
+    const [, right] = splitInlineContent(target.content, range.end);
+    const nextContent = concatInlineContent(concatInlineContent(left, inlineFromText(line)), right);
+    setFormat(null);
+    consumeClipboardMatch(text);
+    execute(updateBlockContent(live, target.id, nextContent), { id: target.id, start: range.start + line.length, force: true });
+  };
+
+  /** Pastes structured clipboard data (files, links, HTML/Markdown blocks, or
+   *  single-line text) without ever letting raw browser HTML into the DOM. */
+  const pasteClipboardData = (
+    block: Block,
+    data: Pick<DataTransfer, "getData"> & { files: FileList | readonly File[] },
+    targetRange?: { start: number; end: number },
+  ) => {
+    const live = latestTree();
+    const target = live.by_id[block.id] ?? block;
+    // Code and an equation take what is pasted as their own characters, lines
+    // and indentation intact — never as blocks, and never as the markup a
+    // browser would paste.
+    if (isSourceBlock(target.kind)) {
+      pastePlainText(target, data.getData("text/plain"), targetRange);
+      return;
+    }
+    const range = currentRangeForBlock(target, targetRange);
+    // A picture or file on the clipboard — a screenshot, an image copied from
+    // a web page — is uploaded as a block. Copied text that also carries a
+    // picture of itself (a spreadsheet's cells) is pasted as the text.
+    const pastedFiles = [...data.files];
+    const pastedText = data.getData("text/plain").trim();
+    const pastedHtml = data.getData("text/html");
+    if (pastedFiles.length && !readBlocks(data)
+      && (!pastedText || (/<img\b/i.test(pastedHtml) && !pastedHtml.replace(/<[^>]*>/g, "").trim()))) {
+      consumeClipboardMatch("");
+      /* Pictures stand among the words at the caret, as in Google Docs; an
+         empty line — a list item's too — takes them as its own. A file, or a
+         caption's caret, puts each on a line of its own after this one. */
+      const blank = !inlinePlainText(target.content) && (target.kind !== "file" || !target.file);
+      if (blank) {
+        void placeFiles(pastedFiles, { kind: "line", blockId: target.id, edge: "fill" });
+      } else if (target.kind === "file") {
+        void placeFiles(pastedFiles, { kind: "line", blockId: target.id, edge: "after" });
+      } else {
+        void placeFiles(pastedFiles, { kind: "words", blockId: target.id, ...range });
+      }
+      return;
+    }
+    // A link to a page of this workspace — a block is a page — pasted on its
+    // own, mentions it: what Notion offers first for a page link.
+    const linked = pageFromLink(data.getData("text/plain"), pagesRef.current, window.location);
+    if (linked && range.start === range.end && !replaceSelection()) {
+      consumeClipboardMatch(data.getData("text/plain"));
+      const inserted = insertMention(target.content, range.start, range.start, { kind: "page", page_id: linked });
+      execute(updateBlockContent(live, target.id, inserted.content), { id: target.id, start: inserted.caret, force: true });
+      return;
+    }
+    // A link pasted over selected words links them, as in Notion.
+    const url = data.getData("text/plain").trim();
+    if (range.start !== range.end && isWebAddress(url)) {
+      consumeClipboardMatch(url);
+      applyMarkToBlocks([{ blockId: target.id, start: range.start, end: range.end }], "link", url);
+      return;
+    }
+    const pasted = pastedBlocks(data);
+    if (!pasted) {
+      const plain = data.getData("text/plain");
+      consumeClipboardMatch(plain);
+      const across = replaceSelection(linkifyContent(inlineFromText(plain)));
+      if (across) {
+        runReplace(across);
+        return;
+      }
+      const line = plain.replace(/\r?\n$/, "");
+      if (!line && range.start === range.end) return;
+      const inserted = replaceRange(target.content, range.start, range.end, line);
+      const withLinks = linkifyContent(inserted, range.start, range.start + line.length);
+      setFormat(null);
+      execute(updateBlockContent(live, target.id, withLinks), { id: target.id, start: range.start + line.length, force: true });
+      // A link that makes a card, pasted onto an empty line: its card is
+      // offered, the link kept if it is not taken.
+      const href = withLinks.find((run) => run.marks?.link)?.marks?.link;
+      if (href && !inlinePlainText(target.content).trim() && embedFromUrl(href) && lineIsOnlyLink({ ...target, content: withLinks }, href)) {
+        offerCard(target.id, href);
+      }
+      return;
+    }
+    let base = live;
+    let cleared: BlockMutation[] = [];
+    let targetId = target.id;
+    let pasteRange = range;
+    const across = replaceSelection();
+    if (across?.focus) {
+      base = applyEditorTransaction(live, across);
+      cleared = across.mutations;
+      targetId = across.focus.id;
+      pasteRange = { start: across.focus.offset, end: across.focus.offset };
+    }
+    commitPastedFragment(base, cleared, targetId, pasteRange, pasted, data.getData("text/plain"));
+  };
+
+  /** Pastes a ClipboardPayload read from OS/Browser clipboard into a block. */
+  const pasteClipboardPayload = (block: Block, payload: ClipboardPayload, targetRange?: { start: number; end: number }) => {
+    const files = payload.kind === "image" && payload.image
+      ? [fileFromBase64(payload.image, payload.imageName || "clipboard.png", payload.imageType || "image/png")]
+      : [];
+    const html = payload.html ?? "";
+    const text = payload.text ?? "";
+    pasteClipboardData(block, {
+      files,
+      getData: (type: string) => (type === "text/html" ? html : type === "text/plain" ? text : ""),
+    }, targetRange);
+  };
+
+  /* Pasting blocks at the caret: see `pasteFragment` for where each lands. A
+     selection across blocks goes first, as if deleted, and a code block takes
+     everything as its own text. Single-line plain text is still committed by
+     Notes so external HTML or inline styles cannot leak into contentEditable. */
+  const onBlockPaste = (block: Block, event: ClipboardEvent<HTMLElement>) => {
+    event.preventDefault();
+    const range = selectionOffsets(event.currentTarget) ?? { start: caretOffset(event.currentTarget), end: caretOffset(event.currentTarget) };
+    if (editor.pastePlainNext.current) {
+      editor.pastePlainNext.current = false;
+      pastePlainText(block, event.clipboardData.getData("text/plain"), range);
+      return;
+    }
+    pasteClipboardData(block, event.clipboardData, range);
   };
 
   /** Adopts the currently previewed clipboard item into an empty paragraph. */
@@ -537,6 +630,18 @@ export function blockTyping(editor: Editor & Pick<ReturnType<typeof useMedia>, "
       editor.openTimeMenu({ blockId: block.id, from: slash.from, to: slash.from + 1 + slash.query.length, anchor: slash.anchor });
       return;
     }
+    if (command.action === "inline-math") {
+      editor.openInlineMath({
+        blockId: block.id,
+        from: slash.from,
+        to: slash.from + 1 + slash.query.length,
+        tex: "",
+        initialTex: "",
+        editing: false,
+        anchor: slash.anchor,
+      });
+      return;
+    }
 
     if (command.action === "mermaid") {
       // A code block of Mermaid with a flowchart to change: in place of the line
@@ -636,7 +741,7 @@ export function blockTyping(editor: Editor & Pick<ReturnType<typeof useMedia>, "
     }), { id: block.id, start: slash.from, force: true });
   };
 
-  return { onBlockChange, chooseMention, applyBlockShortcut, onBlockPaste, adoptClipboard, nextEditable, moveCaret, runCommand };
+  return { onBlockChange, chooseMention, applyBlockShortcut, onBlockPaste, pastePlainText, pasteClipboardData, pasteClipboardPayload, adoptClipboard, nextEditable, moveCaret, runCommand };
 }
 
 /** What typing hands the keys: the menus' choices, the caret across lines. */

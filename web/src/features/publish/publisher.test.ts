@@ -33,6 +33,7 @@ const pages: Record<string, NotePage> = {
     createBlock("c2", "file", { order: 2048, file: png }),
     createBlock("c3", "math", { order: 3072, content: [{ text: "x^2" }] }),
     createBlock("c4", "code", { order: 4096, language: "mermaid", content: [{ text: "flowchart LR\nA-->B" }] }),
+    createBlock("c5", "text", { order: 5120, content: [{ text: "Let " }, { text: "\u2063", mention: { kind: "math", tex: "a+b" } }] }),
   ], { parent_id: "board", row_order: 1, properties: { s: "Doing", c: "Editor" } }),
   card2: page("card2", "Charts <b>", [createBlock("d1", "file", { order: 1024, file: big })], { parent_id: "board", row_order: 2 }),
   trashed: page("trashed", "Old", [], { parent_id: "board", archived: true }),
@@ -65,6 +66,7 @@ function fakeWorker() {
 
 const draw = async (): Promise<Drawn> => ({
   math: (source) => `<span class="katex">${source}</span>`,
+  inlineMath: (source) => `<span class="katex">${source}</span>`,
   diagram: (source) => `<svg data-source="${source.length}"></svg>`,
 });
 
@@ -89,7 +91,11 @@ describe("publishing a page", () => {
   });
 
   it("finds the equations and the diagrams to draw", () => {
-    expect(sourcesIn(Object.values(pages))).toEqual({ math: ["x^2"], diagram: ["flowchart LR\nA-->B"] });
+    expect(sourcesIn(Object.values(pages))).toEqual({
+      math: ["x^2"],
+      inlineMath: ["a+b"],
+      diagram: ["flowchart LR\nA-->B"],
+    });
   });
 
   it("sends the page and what is under it, each page before its rows, and never the trash", async () => {
@@ -112,6 +118,7 @@ describe("publishing a page", () => {
     expect(sentBoard.html).not.toContain("Old");
     // The equation is typeset and the diagram drawn, the picture is the worker's file.
     expect(sentCard.html).toContain('<div class="math"><span class="katex">x^2</span></div>');
+    expect(sentCard.html).toContain('<span class="math-inline"><span class="katex">a+b</span></span>');
     expect(sentCard.html).toContain("<svg data-source=");
     expect(sentCard.html).toMatch(new RegExp(`<img src="/f/${card1.id}/[0-9a-f]{24}\\.png"`));
   });

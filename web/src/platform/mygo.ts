@@ -289,6 +289,8 @@ export const Notebooks = {
   info: bind<[], Info>("Notebooks.Info", () => []),
   /** Look returns the appearance the settings ask for. */
   look: bind<[], Look>("Notebooks.Look", () => []),
+  /** ReadClipboard reads the current OS clipboard payload for explicit paste actions. */
+  readClipboard: bind<[], ClipboardPayload>("Notebooks.ReadClipboard", () => []),
   /**
    * RunInTerminal runs a Bash code block's text in the system's terminal,
    * after the user agrees to it in a dialog that shows the text. A dialog

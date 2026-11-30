@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.14
+
+### 中文
+
+- **行内公式**：支持在正文中插入和编辑 LaTeX 行内公式（输入 `$...$`、通过格式栏工具/斜杠菜单，或按 `⌘⇧E`），使用 KaTeX 渲染，完整兼容 Markdown / HTML 导出与网页发布。
+- **Notion 导入公式修复**：修复 Notion 导出中以行首内联 `$$...$$` 开头的段落被误判为块级公式、未闭合 `$$` 吞并后续段落，以及公式内 `<`/`>` 与 `[x](y)` 在 Markdown 解析、HTML 清理和表格单元格中被误拆的问题。
+- **富文本粘贴与纯文本粘贴**：兼容更多外部语义标签及行内/块级 CSS 样式（如 `<del>` / `<ins>` / `<kbd>` / `<mark>` 等）并避免浏览器注入无法保存的 DOM 样式；编辑器正文区域新增右键菜单（剪切、复制、粘贴、**粘贴纯文本**、全选）并支持 `⌘⇧V`（Windows/Linux 为 `Ctrl+Shift+V`）一键去除格式粘贴纯文本。
+- **双语更新说明**：内置自动更新弹窗现在会根据应用当前的显示语言（简体中文 / English）自动展示对应语言的更新内容。
+
+### English
+
+- **Inline math equations**: Insert and edit LaTeX inline equations directly in body text (`$...$`, formatting toolbar, slash menu, or `⌘⇧E`), rendered with KaTeX and preserved across Markdown/HTML export and web publishing.
+- **Notion inline-math import fixes**: Fixed Notion exports where line-leading inline `$$...$$` was misclassified as a display equation block, unclosed `$$` consumed following paragraphs, or `<`/`>` and `[x](y)` inside formulas were broken during Markdown parsing, HTML sanitization, or table cells.
+- **Rich-text paste hardening & Paste as plain text**: Expanded compatibility for semantic HTML tags and inline/block styles (`<del>`, `<ins>`, `<kbd>`, `<mark>`, CSS font/decoration styles) while keeping `contentEditable` strictly synced to saved marks; added a body context menu (Cut, Copy, Paste, **Paste as plain text**, Select all) alongside `⌘⇧V` (`Ctrl+Shift+V`) for unformatted plain-text paste.
+- **Bilingual update notes**: The in-app updater now automatically picks Chinese or English release notes based on the app's active language.
+
 ## 0.1.13
 
 - Pasted tables now fill the page width properly instead of collapsing into a narrow strip on the left. Simple tables without explicit column widths auto-fit the available column width proportionally to their cell content (scrolling horizontally when there are many columns), keep column boundaries steady while typing, and preserve sibling column widths smoothly when manually resized.

@@ -36,6 +36,7 @@ export const MENTION_CHAR = "\u2063";
 
 const PAGE_ID = /^[A-Za-z0-9_-]{1,80}$/;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const MATH_TEX_LIMIT = 20_000;
 
 /** A mention read from anywhere — a record, the clipboard, the DOM — is
  *  untrusted: only the shapes Notes writes survive. */
@@ -53,6 +54,11 @@ export function normalizeMention(value: unknown): Mention | undefined {
   if (candidate.kind === "date" && typeof candidate.date === "string" && ISO_DATE.test(candidate.date)
     && !Number.isNaN(Date.parse(candidate.date))) {
     return { kind: "date", date: candidate.date };
+  }
+  if (candidate.kind === "math" && typeof candidate.tex === "string") {
+    const tex = candidate.tex.replace(/\r\n?/g, "\n").replace(/\s*\n\s*/g, " ").trim();
+    if (tex.length > 0 && tex.length <= MATH_TEX_LIMIT) return { kind: "math", tex };
+    return undefined;
   }
   const file = candidate.kind === "image" ? normalizeStoredFile(candidate.file) : undefined;
   if (file && isImageType(file.type)) {
@@ -145,20 +151,26 @@ export function inlineReadableText(content: InlineContent, describe: DescribeMen
   return content.map((run) => (run.mention ? describe(run.mention).label : run.text)).join("");
 }
 
+export type KeepMentions = boolean | { pictures?: boolean; math?: boolean };
+
 /** Content with each mention written out as words, keeping its marks — for
  *  HTML and Markdown that leave Notes. */
-export function inlineReadable(content: InlineContent, describe: DescribeMention, keepPictures = false): InlineContent {
-  return normalizeInlineContent(content.map((run) => (
-    run.mention && !(keepPictures && run.mention.kind === "image")
-      ? { text: describe(run.mention).label, ...(run.marks ? { marks: run.marks } : {}) }
-      : run
-  )));
+export function inlineReadable(content: InlineContent, describe: DescribeMention, keep: KeepMentions = false): InlineContent {
+  const keepPictures = keep === true || (typeof keep === "object" && Boolean(keep.pictures));
+  const keepMath = typeof keep === "object" && Boolean(keep.math);
+  return normalizeInlineContent(content.map((run) => {
+    if (!run.mention) return run;
+    if (keepPictures && run.mention.kind === "image") return run;
+    if (keepMath && run.mention.kind === "math") return run;
+    return { text: describe(run.mention).label, ...(run.marks ? { marks: run.marks } : {}) };
+  }));
 }
 
 /** What a mention points at, and how a page's is shown, as one key. */
 function mentionKey(mention: Mention): string {
   if (mention.kind === "page") return `${mention.page_id}:${mention.expanded ? "open" : ""}:${mention.locked ? "lock" : ""}`;
   if (mention.kind === "image") return `${mention.file.path}:${mention.file.preview ?? ""}:${mention.width ?? ""}`;
+  if (mention.kind === "math") return `math:${mention.tex}`;
   return mention.date;
 }
 
@@ -302,6 +314,9 @@ export function escapeHtml(value: string): string {
  *  changing an attribute, without touching the text or a caret in it. */
 export function mentionHtml(mention: Mention, describe?: DescribeMention): string {
   if (mention.kind === "image") return pictureHtml(mention);
+  if (mention.kind === "math") {
+    return `<span class="mention" contenteditable="false" data-mention="math" data-tex="${escapeHtml(mention.tex)}">${MENTION_CHAR}</span>`;
+  }
   const identity = mention.kind === "page"
     ? `data-mention="page" data-page="${escapeHtml(mention.page_id)}"`
       + `${mention.expanded ? ' data-expanded="true"' : ""}${mention.locked ? ' data-locked="true"' : ""}`
@@ -328,6 +343,22 @@ function pictureHtml(mention: Extract<Mention, { kind: "image" }>): string {
     + `${width ? ` data-width="${width}"` : ""} data-label="${escapeHtml(file.name)}"${style ? ` style="${style}"` : ""}>${MENTION_CHAR}</span>`;
 }
 
+/** Wrap serialized HTML with `marks` in Notes' canonical order. */
+export function wrapMarksHtml(inner: string, marks?: InlineMarks): string {
+  if (!marks) return inner;
+  let html = inner;
+  if (marks.code) html = `<code>${html}</code>`;
+  if (marks.bold) html = `<strong>${html}</strong>`;
+  if (marks.italic) html = `<em>${html}</em>`;
+  if (marks.underline) html = `<u>${html}</u>`;
+  if (marks.strike) html = `<s>${html}</s>`;
+  if (marks.color && isContentColor(marks.color)) html = `<span data-color="${marks.color}">${html}</span>`;
+  if (marks.link && isKeptLink(marks.link)) {
+    html = `<a href="${escapeHtml(marks.link)}" title="${escapeHtml(marks.link)}" rel="noreferrer" target="_blank">${html}</a>`;
+  }
+  return html;
+}
+
 /** `newlines`: a soft break stays the newline character it is, for a block's
  *  editable, which is drawn `white-space: pre-wrap` — so a caret offset counts
  *  the same in the DOM as in the model. Anywhere else (the clipboard, an
@@ -335,19 +366,8 @@ function pictureHtml(mention: Extract<Mention, { kind: "image" }>): string {
 export function inlineToHtml(content: InlineContent, describe?: DescribeMention, newlines = false): string {
   return normalizeInlineContent(content).map((run) => {
     const text = escapeHtml(run.text);
-    let html = run.mention ? mentionHtml(run.mention, describe) : newlines ? text : text.replaceAll("\n", "<br>");
-    const marks = run.marks;
-    if (!marks) return html;
-    if (marks.code) html = `<code>${html}</code>`;
-    if (marks.bold) html = `<strong>${html}</strong>`;
-    if (marks.italic) html = `<em>${html}</em>`;
-    if (marks.underline) html = `<u>${html}</u>`;
-    if (marks.strike) html = `<s>${html}</s>`;
-    if (marks.color && isContentColor(marks.color)) html = `<span data-color="${marks.color}">${html}</span>`;
-    if (marks.link && isKeptLink(marks.link)) {
-      html = `<a href="${escapeHtml(marks.link)}" title="${escapeHtml(marks.link)}" rel="noreferrer" target="_blank">${html}</a>`;
-    }
-    return html;
+    const html = run.mention ? mentionHtml(run.mention, describe) : newlines ? text : text.replaceAll("\n", "<br>");
+    return wrapMarksHtml(html, run.marks);
   }).join("");
 }
 
@@ -372,6 +392,7 @@ export function mentionFromAttributes(read: (name: string) => string | undefined
     }
     return normalizeMention({ kind, file, width: Number(read("width")) || undefined });
   }
+  if (kind === "math") return normalizeMention({ kind, tex: read("tex") });
   return normalizeMention({ kind, date: read("date") });
 }
 

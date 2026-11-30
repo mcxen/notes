@@ -1,5 +1,5 @@
 import { BLOCK_ORDER_STEP, createBlock } from "../../core/block-tree";
-import { inlinePlainText, isKeptLink, normalizeInlineContent } from "../../core/inline-content";
+import { inlinePlainText, isKeptLink, MENTION_CHAR, normalizeInlineContent } from "../../core/inline-content";
 import { tableFromCells } from "../../core/simple-table";
 import type { Block, BlockKind, BlockTree, InlineContent } from "../../core/types";
 import { detectCodeLanguage } from "./detect-language";
@@ -64,30 +64,88 @@ function tiny(img: Element): boolean {
   return (Number.isFinite(width) && width <= 2) || (Number.isFinite(height) && height <= 2);
 }
 
+function extractTex(element: Element): string {
+  const annotation = element.querySelector('annotation[encoding="application/x-tex"], annotation[encoding="application/x-latex"]');
+  if (annotation?.textContent?.trim()) return annotation.textContent.trim();
+  const attr = element.getAttribute("data-tex")
+    ?? element.getAttribute("alttext")
+    ?? element.querySelector("[data-tex]")?.getAttribute("data-tex")
+    ?? element.querySelector("math[alttext]")?.getAttribute("alttext");
+  if (attr?.trim()) return attr.trim();
+  if (element.matches(".katex, .katex-display, mjx-container, math")) return "";
+  const text = (element.textContent ?? "").trim();
+  if (text.startsWith("$$") && text.endsWith("$$") && text.length >= 4) return text.slice(2, -2).trim();
+  if (text.startsWith("$") && text.endsWith("$") && text.length >= 3 && !/^\$\s|\s\$$/.test(text)) {
+    return text.slice(1, -1).trim();
+  }
+  return element.tagName === "PRE" || element.classList.contains("math") || element.classList.contains("math-inline") ? text : "";
+}
+
+/** Rewrites KaTeX, MathJax, MathML, and Notes-exported equations before
+ *  style normalization so inline TeX becomes math tokens and block TeX becomes
+ *  display math blocks instead of being split or garbled as DOM text. */
+function normalizeMath(root: Element): void {
+  const doc = root.ownerDocument;
+  for (const element of [...root.querySelectorAll('.katex-display, mjx-container[display="true"], math[display="block"], div.math, pre.math')]) {
+    if (!element.isConnected) continue;
+    const tex = extractTex(element);
+    if (!tex) continue;
+    const pre = doc.createElement("pre");
+    pre.setAttribute("data-notes-math", "display");
+    pre.textContent = tex;
+    element.replaceWith(pre);
+  }
+  for (const element of [...root.querySelectorAll('.mention[data-mention="math"], .math-inline, .katex, mjx-container, math')]) {
+    if (!element.isConnected) continue;
+    const tex = extractTex(element).replace(/\r\n?/g, "\n").replace(/\s*\n\s*/g, " ").trim();
+    if (!tex) continue;
+    const span = doc.createElement("span");
+    span.className = "mention";
+    span.setAttribute("data-mention", "math");
+    span.setAttribute("data-tex", tex);
+    span.textContent = MENTION_CHAR;
+    element.replaceWith(span);
+  }
+}
+
 /** Styles that Google Docs, Word and web pages use in place of the elements:
  *  read as the marks they stand for, and the wrappers that say "not bold"
- *  as no mark. */
+ *  or "not italic" as no mark. */
 function normalizeStyles(root: Element): void {
-  for (const element of [...root.querySelectorAll<HTMLElement>("b, strong, span, i, em")]) {
+  for (const element of [...root.querySelectorAll<HTMLElement>("b, strong, i, em, span, font, p, div, li, a")]) {
+    if (element.classList.contains("mention")) continue;
+    const tag = element.tagName;
     const style = element.style;
-    const bold = /^(bold|[6-9]00)$/.test(style.fontWeight);
-    const plain = /^(normal|[1-5]00)$/.test(style.fontWeight);
-    if (plain && (element.tagName === "B" || element.tagName === "STRONG")) {
+    const weight = style.fontWeight.trim();
+    const bold = /^(bold|bolder|[6-9]00)$/i.test(weight);
+    const plain = /^(normal|lighter|[1-5]00)$/i.test(weight);
+    if (plain && (tag === "B" || tag === "STRONG")) {
       element.replaceWith(...element.childNodes);
       continue;
     }
-    if (element.tagName !== "SPAN") continue;
+    const fontStyle = style.fontStyle.trim().toLowerCase();
+    if (fontStyle === "normal" && (tag === "I" || tag === "EM")) {
+      element.replaceWith(...element.childNodes);
+      continue;
+    }
+    const decoration = (style.textDecorationLine || style.textDecoration || "").toLowerCase();
+    const wantBold = bold && tag !== "B" && tag !== "STRONG";
+    const wantItalic = (fontStyle === "italic" || fontStyle === "oblique") && tag !== "I" && tag !== "EM";
+    // Links carry browser default underline styling; do not turn them into <u> marks.
+    const wantUnderline = decoration.includes("underline") && tag !== "A";
+    const wantStrike = decoration.includes("line-through");
+    if (!wantBold && !wantItalic && !wantUnderline && !wantStrike) continue;
     let inner: Node[] = [...element.childNodes];
-    const wrap = (tag: string) => {
-      const mark = element.ownerDocument.createElement(tag);
+    const wrap = (markTag: string) => {
+      const mark = element.ownerDocument.createElement(markTag);
       mark.append(...inner);
       inner = [mark];
     };
-    if (bold) wrap("strong");
-    if (style.fontStyle === "italic") wrap("em");
-    if (style.textDecorationLine.includes("underline") || style.textDecoration.includes("underline")) wrap("u");
-    if (style.textDecorationLine.includes("line-through") || style.textDecoration.includes("line-through")) wrap("s");
-    if (inner.length !== element.childNodes.length || inner[0] !== element.firstChild) element.replaceChildren(...inner);
+    if (wantBold) wrap("strong");
+    if (wantItalic) wrap("em");
+    if (wantUnderline) wrap("u");
+    if (wantStrike) wrap("s");
+    element.replaceChildren(...inner);
   }
 }
 
@@ -216,6 +274,10 @@ class Reader {
         return;
       case "PRE": {
         const text = (element.textContent ?? "").replace(/\r\n?/g, "\n").replace(/\n$/, "");
+        if (element.hasAttribute("data-notes-math")) {
+          if (text.trim()) this.add(parent, "math", { content: [{ text: text.trim() }] });
+          return;
+        }
         // The language the page's markup names; a page that names none —
         // most do not — has its code read for it.
         if (text.trim()) this.add(parent, "code", { content: [{ text }], language: codeLanguage(element) ?? detectCodeLanguage(text) ?? undefined });
@@ -301,12 +363,13 @@ function trim(content: InlineContent, start: number, end: number): InlineContent
 export function htmlToFragment(html: string, newId: () => string): HtmlFragment | null {
   if (!html || typeof DOMParser === "undefined") return null;
   const document = new DOMParser().parseFromString(html, "text/html");
+  normalizeMath(document.body);
   normalizeStyles(document.body);
   const reader = new Reader(newId);
   reader.children(document.body, null);
   const blocks = Object.values(reader.byId);
   if (!blocks.length) return null;
-  const marked = (block: Block) => block.content.some((run) => run.marks && Object.keys(run.marks).length > 0);
+  const marked = (block: Block) => block.content.some((run) => Boolean(run.mention) || (run.marks && Object.keys(run.marks).length > 0));
   const rich = reader.images.length > 0
     || blocks.length > 1
     || blocks.some((block) => block.kind !== "text" || marked(block));

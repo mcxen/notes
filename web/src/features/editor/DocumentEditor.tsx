@@ -18,7 +18,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { Popover } from "../../components/Popover";
-import { rectOf, shiftedRect, type AnchorRect } from "../../hooks/useAnchoredPosition";
+import { pointRect, rectOf, shiftedRect, type AnchorRect } from "../../hooks/useAnchoredPosition";
 import { useWorkspace } from "../../app/workspace-context";
 import { useUi } from "../../app/ui-context";
 import { createId } from "../../core/ids";
@@ -49,6 +49,7 @@ import { databaseFromList, databaseFromTable, isList, listRefusal, type Conversi
 import { markFresh } from "../database/fresh";
 import {
   hasCjkItalic,
+  inlineFromText,
   inlinePlainText,
   mentionAt,
   mountedLink,
@@ -64,7 +65,7 @@ import {
 import type { Block, BlockKind, BlockMutation, BlockTree, Embed, InlineContent, NotePage } from "../../core/types";
 import { imeComposing } from "../../core/keyboard";
 import { CardOffer, LinkHoverCard, useLinkHover, type CardOfferState, type HoveredLink } from "./LinkHoverCard";
-import { chooseWebOrMarkdownFragment, readBlocks, textToFragment, writeBlocks, type CopiedBlocks } from "./block-clipboard";
+import { chooseWebOrMarkdownFragment, plainTextToFragment, readBlocks, textToFragment, writeBlocks, type CopiedBlocks } from "./block-clipboard";
 import { htmlToFragment, type ImageSlot } from "./html-paste";
 import { editableHtml } from "./block-html";
 import { blockDefinition, DatabaseIcon, isSourceBlock, PageIcon, pageGlyph } from "./block-registry";
@@ -73,6 +74,7 @@ import { CoverImage, settleCover, useHomedCovers } from "./CoverImage";
 import { ImageViewer } from "./MediaBlocks";
 import { rememberCodeLanguage } from "./code-highlight";
 import { BlockMenu } from "./BlockMenu";
+import { EditorContextMenu, type EditorContextMenuState } from "./EditorContextMenu";
 import { SelectionBar } from "./SelectionBar";
 import { MARKS } from "./marks";
 import { clearReveal, onReveal, peekReveal } from "../quickfind/reveal";
@@ -94,6 +96,7 @@ import {
   embedToLink,
   extractFragment,
   insertBlockAfter,
+  insertFragmentAfter,
   insertFirstChild,
   insertBlockBefore,
   lineIsOnlyLink,
@@ -148,6 +151,7 @@ import {
   caretOnLastLine,
   caretPointFromViewport,
   caretPointNear,
+  caretPointOffset,
   rowNear,
   editableWithin,
   focusAtEnd,
@@ -162,6 +166,8 @@ import {
   type PendingTextSelection,
 } from "./selection";
 import { slashCommands, SlashMenu } from "./SlashMenu";
+import { inlineMathMenuForRange, InlineMathPopover, type InlineMathState } from "./InlineMathPopover";
+import { useInlineMath } from "./inline-math";
 import { TimePicker, type TimeMenuState } from "./TimePicker";
 import { InlineDatabase } from "../database/InlineDatabase";
 import { usePages, useWorkspaceStore } from "../../app/workspace-store";
@@ -194,6 +200,8 @@ import {
   cycleClipboardItem,
   dismissClipboardItem,
   isClipboardGhostEligible,
+  readSystemClipboard,
+  readSystemClipboardText,
   useClipboardQueue,
 } from "./clipboard-store";
 import { t, tp } from "../../i18n";
@@ -333,6 +341,7 @@ export function DocumentEditor({
   const [mention, setMention] = useState<MentionState | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [timeMenu, setTimeMenu] = useState<TimeMenuState | null>(null);
+  const [inlineMath, setInlineMath] = useState<InlineMathState | null>(null);
   const [backlinksOpen, setBacklinksOpen] = useState(false);
   /* Uploads this session is making, by block — for the veil over a picture
      on its way, and a way to try again when one fails. */
@@ -347,6 +356,7 @@ export function DocumentEditor({
   const [cardOffer, setCardOffer] = useState<CardOfferState | null>(null);
   const [moveTo, setMoveTo] = useState<{ ids: string[]; anchor: AnchorRect } | null>(null);
   const [format, setFormat] = useState<FormatState | null>(null);
+  const [contextMenu, setContextMenu] = useState<EditorContextMenuState | null>(null);
   const [dragIds, setDragIds] = useState<string[] | null>(null);
   const [drop, setDrop] = useState<DropState | null>(null);
   const [picker, setPicker] = useState<PickerOpen | null>(null);
@@ -356,6 +366,7 @@ export function DocumentEditor({
   const [composingBlockId, setComposingBlockId] = useState<string | null>(null);
   const clipQueue = useClipboardQueue();
   const adoptingClip = useRef(false);
+  const pastePlainNext = useRef(false);
 
   const pendingFocus = useRef<PendingFocus | null>(null);
   /* A slash the writer has waved away — with Escape, or by typing on past a
@@ -536,11 +547,66 @@ export function DocumentEditor({
     if (line) focusRange(line, menu.to);
   };
 
+  const saveInlineMath = useCallback((menu: InlineMathState) => {
+    setInlineMath(null);
+    const block = tree.by_id[menu.blockId];
+    if (!block) return;
+    const tex = menu.tex.replace(/\r\n?/g, "\n").replace(/\s*\n\s*/g, " ").trim();
+    if (menu.editing) {
+      if (!tex) {
+        execute(updateBlockContent(tree, block.id, replaceRange(block.content, menu.from, menu.to, "")), {
+          id: block.id,
+          start: menu.from,
+          force: true,
+        });
+        return;
+      }
+      execute(
+        updateBlockContent(tree, block.id, updateMentionAt(block.content, menu.from, () => ({ kind: "math", tex }))),
+        { id: block.id, start: menu.from + 1, force: true },
+      );
+      return;
+    }
+    if (!tex) {
+      const line = editableWithin(blocksRef.current, menu.blockId);
+      if (line) focusRange(line, menu.to);
+      return;
+    }
+    const inserted = insertToken(block.content, menu.from, menu.to, { kind: "math", tex });
+    execute(updateBlockContent(tree, block.id, inserted.content), { id: block.id, start: inserted.caret, force: true });
+  }, [execute, tree]);
+
+  const removeInlineMath = useCallback((menu: InlineMathState) => {
+    setInlineMath(null);
+    const block = tree.by_id[menu.blockId];
+    if (!block) return;
+    execute(updateBlockContent(tree, block.id, replaceRange(block.content, menu.from, menu.to, "")), {
+      id: block.id,
+      start: menu.from,
+      force: true,
+    });
+  }, [execute, tree]);
+
+  const cancelInlineMath = useCallback((menu: InlineMathState) => {
+    setInlineMath(null);
+    const line = editableWithin(blocksRef.current, menu.blockId);
+    if (line) focusRange(line, menu.editing ? menu.to : menu.from, menu.to);
+  }, []);
+
+  const dismissInlineMath = useCallback((menu: InlineMathState) => {
+    const trimmed = menu.tex.replace(/\r\n?/g, "\n").replace(/\s*\n\s*/g, " ").trim();
+    if (trimmed && (!menu.editing || trimmed !== menu.initialTex)) {
+      saveInlineMath(menu);
+    } else {
+      cancelInlineMath(menu);
+    }
+  }, [cancelInlineMath, saveInlineMath]);
+
   /* A menu hung from the caret — the slash menu, a mention's, the time
-     picker — rides its line as the page scrolls under it, or the window is
-     resized: the menu is fixed to the window, and its line is not. Moved
-     with the scroll itself, not a frame after it. */
-  const hungFrom = slash?.blockId ?? mention?.blockId ?? timeMenu?.blockId ?? null;
+     picker, or the inline equation box — rides its line as the page scrolls
+     under it, or the window is resized: the menu is fixed to the window, and
+     its line is not. Moved with the scroll itself, not a frame after it. */
+  const hungFrom = slash?.blockId ?? mention?.blockId ?? timeMenu?.blockId ?? inlineMath?.blockId ?? null;
   useEffect(() => {
     if (!hungFrom) return;
     const place = () => editableWithin(blocksRef.current, hungFrom)?.getBoundingClientRect() ?? null;
@@ -558,6 +624,7 @@ export function DocumentEditor({
         setSlash(ride);
         setMention(ride);
         setTimeMenu(ride);
+        setInlineMath(ride);
       });
     };
     window.addEventListener("scroll", follow, true);
@@ -572,8 +639,10 @@ export function DocumentEditor({
     setSlash(null);
     setMention(null);
     setTimeMenu(null);
+    setInlineMath(null);
     setBlockMenu(null);
     setFormat(null);
+    setContextMenu(null);
   }, []);
 
   const { updateFormat, applyMark, applyMarkToBlocks, openLink } = useFormatToolbar({
@@ -1172,7 +1241,7 @@ export function DocumentEditor({
     focused: true,
     hasSlash: slash?.blockId === focusedBlock.id,
     hasMention: mention?.blockId === focusedBlock.id,
-    hasTimeMenu: timeMenu?.blockId === focusedBlock.id,
+    hasTimeMenu: timeMenu?.blockId === focusedBlock.id || inlineMath?.blockId === focusedBlock.id,
     hasBlockSelection: Boolean(blockSelection) || selectedIds.length > 0,
     composing: composingBlockId === focusedBlock.id,
   }) ? focusedBlock.id : null;
@@ -1185,18 +1254,307 @@ export function DocumentEditor({
   const editor: Editor = {
     page, pages, pagesRef, tree, rows, embed, readOnly, platform, workspace, blocksRef, caretX,
     slash, setSlash, slashIndex, setSlashIndex, slashDismissed, commands, openTimeMenu: setTimeMenu,
+    openInlineMath: setInlineMath,
     mention, setMention, mentionIndex, setMentionIndex, mentionDismissed, mentionOptions,
     setFormat, resume, pendingTextSelection, blockSelection, setBlockSelection, selectedIds, setBlockMenu,
     showInPlace, ownerOf, titleOf, anchorFor, createPage, checkpointHistory, annotateHistory,
     write, execute, executeOnBlocks, runReplace, replaceSelection, selectBlocks, deleteSelected, duplicateSelected,
     openMoveTo, closeMenus, applyMarkToBlocks, openLink, pastedBlocks, adoptCutPages, offerCard, toast,
-    clipboardGhost, adoptingClip,
+    clipboardGhost, adoptingClip, pastePlainNext,
   };
   const { uploads, pictureUploads, retries, viewing, setViewing, fileInput, pickTarget, placeFiles, pickFile, latestTree } = useMedia(editor);
   const typing = blockTyping({ ...editor, placeFiles, latestTree });
-  const { onBlockChange, chooseMention, onBlockPaste, adoptClipboard, nextEditable, runCommand } = typing;
+  const { onBlockChange, chooseMention, onBlockPaste, pastePlainText, pasteClipboardPayload, adoptClipboard, nextEditable, runCommand } = typing;
   const onBlockKeyDown = blockKeys({ ...editor, ...typing });
   useSelectedBlockKeys(editor);
+
+  const writeTreeToSystemClipboard = useCallback(async (copied: CopiedBlocks): Promise<void> => {
+    let html = "";
+    let plain = "";
+    const sink = {
+      setData(type: string, value: string) {
+        if (type === "text/html") html = value;
+        else if (type === "text/plain") plain = value;
+      },
+    } as unknown as DataTransfer;
+    writeBlocks(sink, copied, titleOf);
+    if (typeof navigator === "undefined" || !navigator.clipboard) return;
+    if (typeof navigator.clipboard.write === "function" && typeof ClipboardItem !== "undefined" && html) {
+      try {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            "text/html": new Blob([html], { type: "text/html" }),
+            "text/plain": new Blob([plain], { type: "text/plain" }),
+          }),
+        ]);
+        return;
+      } catch {
+        // Fall back to plain-text write when rich ClipboardItem is unsupported.
+      }
+    }
+    if (typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(plain).catch(() => undefined);
+    }
+  }, [titleOf]);
+
+  const copyFromContextMenu = useCallback(async (menu: EditorContextMenuState) => {
+    if (!menu.hasSelection) return;
+    const live = latestTree();
+    if (menu.mode === "blocks") {
+      if (document.execCommand?.("copy")) return;
+      await writeTreeToSystemClipboard({ tree: extractFragment(live, menu.selectedBlockIds), cut: false, source: page.id });
+      return;
+    }
+    if (menu.ranges.length) selectRanges(blocksRef.current, menu.ranges);
+    if (document.execCommand?.("copy")) return;
+    if (menu.ranges.length >= 2) {
+      await writeTreeToSystemClipboard({ tree: selectionFragment(live, menu.ranges), cut: false, source: page.id });
+      return;
+    }
+    const slice = sliceInlineContent(live.by_id[menu.blockId]?.content ?? [], menu.range.start, menu.range.end);
+    const lineId = createId("block");
+    await writeTreeToSystemClipboard({
+      tree: { by_id: { [lineId]: createBlock(lineId, "text", { content: slice }) } },
+      cut: false,
+      source: page.id,
+    });
+  }, [latestTree, page.id, writeTreeToSystemClipboard]);
+
+  const cutFromContextMenu = useCallback(async (menu: EditorContextMenuState) => {
+    if (!menu.hasSelection || readOnly) return;
+    const live = latestTree();
+    if (menu.mode === "blocks") {
+      await writeTreeToSystemClipboard({ tree: extractFragment(live, menu.selectedBlockIds), cut: true, source: page.id });
+      deleteSelected(menu.selectedBlockIds, { cut: true });
+      return;
+    }
+    if (menu.ranges.length) selectRanges(blocksRef.current, menu.ranges);
+    if (document.execCommand?.("cut")) return;
+    await copyFromContextMenu({ ...menu, mode: "text" });
+    if (menu.ranges.length >= 2) {
+      const transaction = replaceSelection();
+      if (transaction) runReplace(transaction, { cut: Object.keys(selectionFragment(live, menu.ranges).by_id) });
+      return;
+    }
+    const single = live.by_id[menu.blockId];
+    if (!single) return;
+    execute(updateBlockContent(live, single.id, replaceRange(single.content, menu.range.start, menu.range.end, "")), {
+      id: single.id,
+      start: menu.range.start,
+      force: true,
+    });
+  }, [copyFromContextMenu, deleteSelected, execute, latestTree, page.id, readOnly, replaceSelection, runReplace, writeTreeToSystemClipboard]);
+
+  const pasteBlocksFromContextMenu = useCallback((
+    targetIds: readonly string[],
+    fragment: BlockTree,
+    incoming: CopiedBlocks | null = null,
+  ) => {
+    const live = latestTree();
+    const after = topLevelBlocks(live, targetIds).at(-1) ?? rows.at(-1)?.block;
+    if (!after) return;
+    adoptCutPages(incoming, fragment, after.id);
+    executeOnBlocks(insertFragmentAfter(live, after.id, fragment));
+    const roots = orderedBlocks(fragment);
+    const lastRoot = roots.at(-1);
+    if (roots[0] && lastRoot) setBlockSelection({ anchor: roots[0].id, focus: lastRoot.id });
+  }, [adoptCutPages, executeOnBlocks, latestTree, rows]);
+
+  const pasteFromContextMenu = useCallback(async (menu: EditorContextMenuState) => {
+    if (readOnly) return;
+    const payload = await readSystemClipboard();
+    if (!payload) {
+      toast(t("Could not read the clipboard"), "error");
+      return;
+    }
+    if (!payload.kind && !payload.text && !payload.html && !payload.image) return;
+    const live = latestTree();
+    if (menu.mode === "blocks") {
+      if (payload.kind === "image" && payload.image) {
+        const after = topLevelBlocks(live, menu.selectedBlockIds).at(-1) ?? rows.at(-1)?.block;
+        if (!after) return;
+        const binary = atob(payload.image);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+        const file = new File([bytes], payload.imageName || "clipboard.png", { type: payload.imageType || "image/png" });
+        void placeFiles([file], { kind: "line", blockId: after.id, edge: "after" });
+        return;
+      }
+      const html = payload.html ?? "";
+      const plain = payload.text ?? "";
+      const trimmed = plain.replace(/\r\n?/g, "\n").trim();
+      const syntheticData = { getData: (kind: string) => (kind === "text/html" ? html : kind === "text/plain" ? plain : "") };
+      const pasted = pastedBlocks(syntheticData);
+      if (pasted) {
+        pasteBlocksFromContextMenu(menu.selectedBlockIds, pasted.fragment, pasted.incoming);
+        return;
+      }
+      if (trimmed) {
+        const lineId = createId("block");
+        pasteBlocksFromContextMenu(menu.selectedBlockIds, { by_id: { [lineId]: createBlock(lineId, "text", { content: inlineFromText(trimmed) }) } });
+      }
+      return;
+    }
+    const targetBlock = live.by_id[menu.blockId];
+    if (!targetBlock) return;
+    if (blocksRef.current && menu.ranges.length > 0) selectRanges(blocksRef.current, menu.ranges);
+    pasteClipboardPayload(targetBlock, payload, menu.ranges.length <= 1 ? menu.range : undefined);
+  }, [latestTree, pasteBlocksFromContextMenu, pasteClipboardPayload, pastedBlocks, placeFiles, readOnly, rows, toast]);
+
+  const pastePlainFromContextMenu = useCallback(async (menu: EditorContextMenuState) => {
+    if (readOnly) return;
+    const text = await readSystemClipboardText();
+    if (text === null) {
+      toast(t("Could not read the clipboard"), "error");
+      return;
+    }
+    if (!text) return;
+    const live = latestTree();
+    if (menu.mode === "blocks") {
+      const multi = plainTextToFragment(text, () => createId("block"));
+      if (multi) {
+        pasteBlocksFromContextMenu(menu.selectedBlockIds, multi.tree);
+        return;
+      }
+      const trimmed = text.replace(/\r\n?/g, "\n").trim();
+      if (!trimmed) return;
+      const lineId = createId("block");
+      pasteBlocksFromContextMenu(menu.selectedBlockIds, { by_id: { [lineId]: createBlock(lineId, "text", { content: inlineFromText(trimmed) }) } });
+      return;
+    }
+    const targetBlock = live.by_id[menu.blockId];
+    if (!targetBlock) return;
+    if (blocksRef.current && menu.ranges.length > 0) selectRanges(blocksRef.current, menu.ranges);
+    pastePlainText(targetBlock, text, menu.ranges.length <= 1 ? menu.range : undefined);
+  }, [latestTree, pasteBlocksFromContextMenu, pastePlainText, readOnly, toast]);
+
+  const selectAllFromContextMenu = useCallback((menu: EditorContextMenuState) => {
+    if (menu.mode === "text" && menu.ranges.length <= 1) {
+      const block = latestTree().by_id[menu.blockId];
+      const element = editableWithin(blocksRef.current, menu.blockId);
+      const length = block ? inlinePlainText(block.content).length : 0;
+      if (element && length > 0 && !(menu.range.start === 0 && menu.range.end >= length)) {
+        focusRange(element, 0, length);
+        return;
+      }
+    }
+    const last = rows.at(-1);
+    if (rows[0] && last) selectBlocks(rows[0].block.id, last.block.id);
+  }, [latestTree, rows, selectBlocks]);
+
+  const onBlocksContextMenu = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented) return;
+    const root = blocksRef.current;
+    const target = event.target as HTMLElement | null;
+    if (!root || target?.closest(".blocks") !== event.currentTarget) return;
+    if (target?.closest("input, textarea, select, button, .clip-ghost, .media-actions, .title-field")) return;
+
+    const anchor = pointRect(event.clientX, event.clientY);
+    const clickedRowId = target?.closest<HTMLElement>("[data-block-id]")?.dataset.blockId ?? null;
+    const currentBlockRanges = selectedBlockRanges(root);
+    const domSelection = window.getSelection();
+    const hasDomRangeInRoot = Boolean(
+      domSelection?.rangeCount && !domSelection.isCollapsed
+      && root.contains(domSelection.anchorNode) && root.contains(domSelection.focusNode),
+    );
+
+    if (selectedIds.length > 0 && !hasDomRangeInRoot) {
+      if (!clickedRowId || selectedSet.has(clickedRowId)) {
+        event.preventDefault();
+        closeMenus();
+        setContextMenu({
+          anchor,
+          mode: "blocks",
+          blockId: selectedIds.at(-1) ?? selectedIds[0],
+          range: { start: 0, end: 0 },
+          ranges: [],
+          selectedBlockIds: [...selectedIds],
+          hasSelection: true,
+          readOnly,
+        });
+        return;
+      }
+      setBlockSelection(null);
+    }
+
+    const point = caretPointFromViewport(root, event.clientX, event.clientY);
+    const pointOff = point ? caretPointOffset(root, point) : null;
+    if (hasDomRangeInRoot && currentBlockRanges.length > 0) {
+      const insideCurrentRange = currentBlockRanges.some((range) => {
+        if (point && pointOff !== null && point.blockId === range.blockId) {
+          return pointOff >= range.start && pointOff <= range.end;
+        }
+        return currentBlockRanges.length > 1 && clickedRowId === range.blockId && !point;
+      });
+      if (insideCurrentRange) {
+        event.preventDefault();
+        closeMenus();
+        setContextMenu({
+          anchor,
+          mode: "text",
+          blockId: currentBlockRanges[0].blockId,
+          range: { start: currentBlockRanges[0].start, end: currentBlockRanges[0].end },
+          ranges: currentBlockRanges,
+          selectedBlockIds: [],
+          hasSelection: true,
+          readOnly,
+        });
+        return;
+      }
+    }
+
+    if (clickedRowId && !editableWithin(root, clickedRowId)) {
+      event.preventDefault();
+      closeMenus();
+      selectBlocks(clickedRowId);
+      setContextMenu({
+        anchor,
+        mode: "blocks",
+        blockId: clickedRowId,
+        range: { start: 0, end: 0 },
+        ranges: [],
+        selectedBlockIds: [clickedRowId],
+        hasSelection: true,
+        readOnly,
+      });
+      return;
+    }
+
+    const targetPoint = point ?? caretPointNear(root, event.clientX, event.clientY);
+    if (targetPoint) {
+      const offset = caretPointOffset(root, targetPoint) ?? 0;
+      const editable = editableWithin(root, targetPoint.blockId);
+      if (editable && !readOnly) focusRange(editable, offset, offset);
+      event.preventDefault();
+      closeMenus();
+      setContextMenu({
+        anchor,
+        mode: "text",
+        blockId: targetPoint.blockId,
+        range: { start: offset, end: offset },
+        ranges: [],
+        selectedBlockIds: [],
+        hasSelection: false,
+        readOnly,
+      });
+      return;
+    }
+
+    const fallbackId = rows.at(-1)?.block.id ?? "";
+    if (!fallbackId) return;
+    event.preventDefault();
+    closeMenus();
+    setContextMenu({
+      anchor,
+      mode: "blocks",
+      blockId: fallbackId,
+      range: { start: 0, end: 0 },
+      ranges: [],
+      selectedBlockIds: [],
+      hasSelection: false,
+      readOnly,
+    });
+  }, [closeMenus, readOnly, rows, selectBlocks, selectedIds, selectedSet]);
 
   /** Follows a link — to a page, or to a block where it is now (found by its
    *  own id, so a block moved since it was linked is still found): beside the
@@ -1297,6 +1655,9 @@ export function DocumentEditor({
     window.addEventListener("scroll", away, true);
     return () => window.removeEventListener("scroll", away, true);
   }, [pictureHover]);
+
+  /* Inline TeX equations painted into each token's Shadow DOM. */
+  useInlineMath(blocksRef);
 
   /* Pictures among the words: painted in, and sized by their corner. */
   usePictures({
@@ -1470,6 +1831,24 @@ export function DocumentEditor({
       else setViewing(mention.file);
       return;
     }
+    if (kind === "math") {
+      if (readOnly) return;
+      const link = linkAt(token);
+      const mention = mentionFromAttributes((name) => token.getAttribute(`data-${name}`) ?? undefined);
+      if (!link || mention?.kind !== "math") return;
+      event.preventDefault();
+      closeMenus();
+      setInlineMath({
+        blockId: link.block.id,
+        from: link.offset,
+        to: link.offset + 1,
+        tex: mention.tex,
+        initialTex: mention.tex,
+        editing: true,
+        anchor: rectOf(token),
+      });
+      return;
+    }
     // The mark before a link to a page shows it here, or folds it; the words
     // take you to it.
     if (kind === "page") {
@@ -1485,7 +1864,7 @@ export function DocumentEditor({
     if (!pageId || !pagesRef.current[pageId]) return;
     event.preventDefault();
     followLink(pageId, event.metaKey || event.ctrlKey);
-  }, [followLink, readOnly, retries, setViewing, toggleShownAt]);
+  }, [closeMenus, followLink, linkAt, readOnly, retries, setViewing, toggleShownAt]);
 
   /* Shift+click selects blocks: from the selected ones, or from the block that
      has the caret, to the one clicked. */
@@ -2239,6 +2618,24 @@ export function DocumentEditor({
         >
           <TimePicker onInsert={(text) => insertTime(timeMenu, text)} />
         </Popover>
+      ) : inlineMath?.blockId === row.block.id ? (
+        <Popover
+          open
+          anchor={inlineMath.anchor}
+          placement="bottom-start"
+          role="dialog"
+          label={t("Inline equation")}
+          onDismiss={(reason) => (reason === "escape" ? cancelInlineMath(inlineMath) : dismissInlineMath(inlineMath))}
+          closeOnScroll={false}
+        >
+          <InlineMathPopover
+            value={inlineMath.tex}
+            editing={inlineMath.editing}
+            onChange={(tex) => setInlineMath((current) => (current ? { ...current, tex } : null))}
+            onSave={() => saveInlineMath(inlineMath)}
+            onRemove={() => removeInlineMath(inlineMath)}
+          />
+        </Popover>
       ) : undefined}
       actions={actions}
     />
@@ -2357,6 +2754,7 @@ export function DocumentEditor({
       }}
       onCopy={onCopySelection}
       onCut={onCutSelection}
+      onContextMenu={onBlocksContextMenu}
       onClick={openMentionedPage}
       onPointerOver={linkHover.onPointerOver}
       onPointerOut={linkHover.onPointerOut}
@@ -2556,6 +2954,18 @@ export function DocumentEditor({
           onClear={() => setBlockSelection(null)}
         />
       ) : null}
+      {contextMenu ? (
+        <EditorContextMenu
+          state={contextMenu}
+          onClose={() => setContextMenu(null)}
+          onCut={() => void cutFromContextMenu(contextMenu)}
+          onCopy={() => void copyFromContextMenu(contextMenu)}
+          onPaste={() => void pasteFromContextMenu(contextMenu)}
+          onPastePlainText={() => void pastePlainFromContextMenu(contextMenu)}
+          onSelectAll={() => selectAllFromContextMenu(contextMenu)}
+        />
+      ) : null}
+
       {blockMenu ? (
         <BlockMenu
           anchor={blockMenu.anchor}
@@ -2653,6 +3063,14 @@ export function DocumentEditor({
           onMakeBlock={() => makeBlock(format.ranges.map((range) => range.blockId), format.ranges)}
           onSetLink={(href) => applyMark("link", href)}
           onColor={(color) => applyMark("color", color)}
+          onInlineMath={format.ranges.length === 1 && tree.by_id[format.blockId]?.kind !== "file" ? () => {
+            const range = format.ranges[0];
+            const block = tree.by_id[range.blockId];
+            if (!block) return;
+            const anchor = format.anchor;
+            closeMenus();
+            setInlineMath(inlineMathMenuForRange(block, range.start, range.end, anchor));
+          } : undefined}
           onClose={() => setFormat(null)}
           onReturn={() => selectRanges(blocksRef.current, format.ranges)}
         />

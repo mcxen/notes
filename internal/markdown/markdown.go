@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Run is a stretch of words with its marks, or a mention (a link to a page, a
@@ -142,7 +144,7 @@ func (b Block) HasMentionsOrFiles() bool {
 		return true
 	}
 	for _, run := range b.Runs {
-		if run.Mention != nil {
+		if run.Mention != nil && str(run.Mention["kind"]) != "math" {
 			return true
 		}
 	}
@@ -312,16 +314,21 @@ func tableLines(table map[string]any, name Namer) []string {
 func inlineMarkdown(runs []Run, name Namer) string {
 	var b strings.Builder
 	for _, run := range runs {
+		var text string
 		if run.Mention != nil {
-			b.WriteString(MentionText(run.Mention, name))
-			continue
-		}
-		text := run.Text
-		switch {
-		case run.Code:
-			text = "`" + text + "`"
-		case run.Link != "":
-			text = "[" + text + "](" + run.Link + ")"
+			if str(run.Mention["kind"]) != "math" {
+				b.WriteString(MentionText(run.Mention, name))
+				continue
+			}
+			text = MentionText(run.Mention, name)
+		} else {
+			text = run.Text
+			switch {
+			case run.Code:
+				text = "`" + text + "`"
+			case run.Link != "":
+				text = "[" + text + "](" + run.Link + ")"
+			}
 		}
 		if run.Bold {
 			text = "**" + text + "**"
@@ -338,7 +345,8 @@ func inlineMarkdown(runs []Run, name Namer) string {
 }
 
 // MentionText is what the Markdown writes for a mention: a page as [[its
-// name]], a picture as ![its name](its name), anything else as its name.
+// name]], a picture as ![its name](its name), an equation as $tex$, anything
+// else as its name.
 func MentionText(mention map[string]any, name Namer) string {
 	switch str(mention["kind"]) {
 	case "page":
@@ -349,6 +357,8 @@ func MentionText(mention map[string]any, name Namer) string {
 			file = str(ref["name"])
 		}
 		return "![" + file + "](" + file + ")"
+	case "math":
+		return "$" + str(mention["tex"]) + "$"
 	}
 	return name(mention)
 }
@@ -364,6 +374,8 @@ func Words(b Block, name Namer) string {
 				if ref, ok := run.Mention["file"].(map[string]any); ok {
 					out.WriteString(str(ref["name"]))
 				}
+			case "math":
+				out.WriteString(str(run.Mention["tex"]))
 			default:
 				out.WriteString(name(run.Mention))
 			}
@@ -508,7 +520,7 @@ func FromMarkdown(src string, newID func() string) []Block {
 		// A display equation: `$$` alone opens it, and `$$x$$` is one line.
 		// The source is TeX, not Markdown. A line that only starts with `$$`
 		// (`$$x`) stays text, so an unclosed opener cannot swallow the page.
-		if body == "$$" || (strings.HasPrefix(body, "$$") && strings.HasSuffix(body, "$$") && len(body) >= 4) {
+		if body == "$$" || (strings.HasPrefix(body, "$$") && strings.HasSuffix(body, "$$") && len(body) >= 4 && !strings.Contains(body[2:len(body)-2], "$$")) {
 			var source string
 			if body == "$$" {
 				var math []string
@@ -682,8 +694,84 @@ func parsePipeTable(rawRows, rawLines []string) (Block, bool) {
 	return Block{Kind: "table", Table: map[string]any{"columns": cols, "rows": rows, "header_row": true}}, true
 }
 
-// inline reads the marks of a line: `code`, **bold**, *italic*, ~~strike~~ and
-// [text](link). Marks do not nest; a run inside a bold or italic keeps its mark.
+const maxInlineMathBytes = 20_000
+
+// ScanInlineMath reads currency-safe `$tex$` or `$$tex$$` starting at s[at] == '$'.
+func ScanInlineMath(s string, at int) (tex string, consumed int, ok bool) {
+	if at < 0 || at >= len(s) || s[at] != '$' {
+		return "", 0, false
+	}
+	slashes := 0
+	for k := at - 1; k >= 0 && s[k] == '\\'; k-- {
+		slashes++
+	}
+	if slashes%2 == 1 {
+		return "", 0, false
+	}
+	rest := s[at:]
+	if strings.HasPrefix(rest, "$$") {
+		for j := 2; j < len(rest); {
+			if rest[j] == '\\' && j+1 < len(rest) {
+				j += 2
+				continue
+			}
+			if rest[j] == '\n' || rest[j] == '`' {
+				return "", 0, false
+			}
+			if rest[j] == '$' {
+				if j+1 < len(rest) && rest[j+1] == '$' {
+					tex := strings.TrimSpace(rest[2:j])
+					if tex == "" || len(tex) > maxInlineMathBytes {
+						return "", 0, false
+					}
+					return tex, j + 2, true
+				}
+				return "", 0, false
+			}
+			j++
+		}
+		return "", 0, false
+	}
+	if (at > 0 && s[at-1] == '$') || len(rest) <= 1 {
+		return "", 0, false
+	}
+	firstRune, _ := utf8.DecodeRuneInString(rest[1:])
+	if unicode.IsSpace(firstRune) {
+		return "", 0, false
+	}
+	for j := 1; j < len(rest); {
+		if rest[j] == '\\' && j+1 < len(rest) {
+			j += 2
+			continue
+		}
+		if rest[j] == '\n' || rest[j] == '`' {
+			return "", 0, false
+		}
+		if rest[j] == '$' {
+			if j == 1 {
+				return "", 0, false
+			}
+			lastRune, _ := utf8.DecodeLastRuneInString(rest[1:j])
+			if unicode.IsSpace(lastRune) {
+				return "", 0, false
+			}
+			if j+1 < len(rest) && (rest[j+1] == '$' || (rest[j+1] >= '0' && rest[j+1] <= '9')) {
+				return "", 0, false
+			}
+			tex := strings.TrimSpace(rest[1:j])
+			if tex == "" || len(tex) > maxInlineMathBytes {
+				return "", 0, false
+			}
+			return tex, j + 1, true
+		}
+		j++
+	}
+	return "", 0, false
+}
+
+// inline reads the marks of a line: `code`, `$math$`, **bold**, *italic*,
+// ~~strike~~ and [text](link). Marks do not nest; a run inside a bold or
+// italic keeps its mark.
 func inline(s string) []Run {
 	var runs []Run
 	var plain strings.Builder
@@ -701,6 +789,13 @@ func inline(s string) []Run {
 				flush()
 				runs = append(runs, Run{Text: rest[1 : 1+end], Code: true})
 				i += end + 2
+				continue
+			}
+		case strings.HasPrefix(rest, "$"):
+			if tex, n, ok := ScanInlineMath(s, i); ok {
+				flush()
+				runs = append(runs, Run{Mention: map[string]any{"kind": "math", "tex": tex}})
+				i += n
 				continue
 			}
 		case strings.HasPrefix(rest, "**"):

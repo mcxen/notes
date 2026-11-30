@@ -25,6 +25,7 @@ export interface ShareTransport {
 /** Equations and diagrams, drawn before the pages are made: drawing is not instant. */
 export interface Drawn {
   math(source: string): string | null;
+  inlineMath?(source: string): string | null;
   diagram(source: string): string | null;
 }
 
@@ -43,7 +44,7 @@ export interface PublishInput {
   /** A file's bytes, or null when they cannot be read. */
   readFile(file: StoredFile): Promise<Uint8Array | null>;
   /** Draws what the pages hold that the worker cannot: every source in `sources`. */
-  draw(sources: { math: string[]; diagram: string[] }): Promise<Drawn>;
+  draw(sources: { math: string[]; inlineMath: string[]; diagram: string[] }): Promise<Drawn>;
   transport: ShareTransport;
   onProgress?(done: number, total: number, title: string): void;
 }
@@ -78,17 +79,21 @@ export async function contentName(bytes: Uint8Array, fileName: string): Promise<
 }
 
 /** What drawing needs to find in the pages: the equations and the diagrams. */
-export function sourcesIn(pages: NotePage[]): { math: string[]; diagram: string[] } {
+export function sourcesIn(pages: NotePage[]): { math: string[]; inlineMath: string[]; diagram: string[] } {
   const math = new Set<string>();
+  const inlineMath = new Set<string>();
   const diagram = new Set<string>();
   for (const page of pages) {
     for (const block of Object.values(page.block_tree.by_id)) {
       const text = block.content.map((run) => run.text).join("");
       if (block.kind === "math" && text.trim()) math.add(text);
       if (block.kind === "code" && block.language === "mermaid" && text.trim()) diagram.add(text);
+      for (const run of block.content) {
+        if (run.mention?.kind === "math" && run.mention.tex.trim()) inlineMath.add(run.mention.tex);
+      }
     }
   }
-  return { math: [...math], diagram: [...diagram] };
+  return { math: [...math], inlineMath: [...inlineMath], diagram: [...diagram] };
 }
 
 /** Publishes a page, and under it its sub-pages when asked: each page first, then what is under it. */

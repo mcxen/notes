@@ -318,3 +318,54 @@ func TestPipeTablesRoundTripAndHandleEdgeCases(t *testing.T) {
 		t.Fatalf("tall table = %+v, want code block fallback", overRows)
 	}
 }
+
+func TestAnInlineEquation(t *testing.T) {
+	src := "设$x>0$时，$a_b + 2*c$，还有**$y$**和$$E=mc^2$$，价格是$5 and $10、$5-$10，还有`$z$`"
+	blocks := FromMarkdown(src, ids())
+	if len(blocks) != 1 || blocks[0].Kind != "text" {
+		t.Fatalf("blocks = %+v, want 1 text block", blocks)
+	}
+	var maths []string
+	var boldMath bool
+	var codeZ bool
+	for _, r := range blocks[0].Runs {
+		if r.Mention != nil && str(r.Mention["kind"]) == "math" {
+			tex := str(r.Mention["tex"])
+			maths = append(maths, tex)
+			if tex == "y" && r.Bold {
+				boldMath = true
+			}
+		}
+		if r.Code && r.Text == "$z$" {
+			codeZ = true
+		}
+	}
+	wantMaths := []string{"x>0", "a_b + 2*c", "y", "E=mc^2"}
+	if fmt.Sprint(maths) != fmt.Sprint(wantMaths) {
+		t.Fatalf("maths = %v, want %v (runs = %+v)", maths, wantMaths, blocks[0].Runs)
+	}
+	if !boldMath || !codeZ {
+		t.Fatalf("boldMath=%v codeZ=%v runs=%+v", boldMath, codeZ, blocks[0].Runs)
+	}
+	if blocks[0].HasMentionsOrFiles() {
+		t.Error("inline math alone must remain round-trippable in Markdown")
+	}
+	if words := Words(blocks[0], noName); !strings.Contains(words, "a_b + 2*c") {
+		t.Fatalf("Words = %q", words)
+	}
+	if out := ToMarkdown(blocks, noName); out != "设$x>0$时，$a_b + 2*c$，还有**$y$**和$E=mc^2$，价格是$5 and $10、$5-$10，还有`$z$`" {
+		t.Fatalf("ToMarkdown = %q", out)
+	}
+
+	currency := Inline("not $ 5 $ and $5 and `$z$`")
+	for _, r := range currency {
+		if r.Mention != nil {
+			t.Fatalf("unexpected math mention in currency test: %+v", currency)
+		}
+	}
+
+	multi := FromMarkdown("Compare $$a_1$$ and $$b_2$$", ids())
+	if len(multi) != 1 || multi[0].Kind != "text" {
+		t.Fatalf("multi inline $$ = %+v, want text", multi)
+	}
+}

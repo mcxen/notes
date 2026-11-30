@@ -1,4 +1,7 @@
 import type { KeyboardEvent } from "react";
+import { t } from "../../i18n";
+import { isMyGo } from "mygo-runtime";
+import { caretAnchor } from "../../hooks/useAnchoredPosition";
 import { createId } from "../../core/ids";
 import { imeComposing } from "../../core/keyboard";
 import { orderedBlocks } from "../../core/block-tree";
@@ -10,6 +13,7 @@ import {
   replaceRange,
   splitInlineContent,
 } from "../../core/inline-content";
+import { inlineMathMenuForRange } from "./InlineMathPopover";
 import type { Block } from "../../core/types";
 import { blockDefinition, isSourceBlock } from "./block-registry";
 import { codeIndent, codeNewline } from "./code-editing";
@@ -36,6 +40,7 @@ import {
   caretOffset,
   caretOnFirstLine,
   caretOnLastLine,
+  caretRect,
   focusAtEnd,
   focusRange,
   selectedBlockRanges,
@@ -45,7 +50,7 @@ import { CARET_KEYS, type Editor } from "./editor-state";
 import type { BlockTyping } from "./useBlockTyping";
 import { markForKey } from "./marks";
 import { kindForKeys } from "./block-shortcuts";
-import { cycleClipboardItem, dismissClipboardItem } from "./clipboard-store";
+import { cycleClipboardItem, dismissClipboardItem, readSystemClipboardText } from "./clipboard-store";
 
 /** A key pressed in a block: the slash and mention menus' keys while one is
  *  open, then Notion's — Enter and Backspace at a line's edges, Tab and
@@ -56,7 +61,8 @@ export function blockKeys(editor: Editor & BlockTyping) {
     page, tree, rows, embed, blocksRef, slash, setSlash, slashIndex, setSlashIndex, slashDismissed, commands,
     mention, setMention, mentionIndex, setMentionIndex, mentionDismissed, mentionOptions, setFormat, resume,
     pendingTextSelection, checkpointHistory, execute, selectBlocks, runReplace, replaceSelection, nextEditable,
-    moveCaret, applyBlockShortcut, runCommand, adoptClipboard, openMoveTo, closeMenus, chooseMention, applyMarkToBlocks, openLink,
+    moveCaret, applyBlockShortcut, runCommand, adoptClipboard, pastePlainText, pastePlainNext, openMoveTo, openInlineMath,
+    closeMenus, chooseMention, applyMarkToBlocks, openLink, toast,
   } = editor;
   const onBlockKeyDown = (block: Block, event: KeyboardEvent<HTMLElement>) => {
     // Keys the input method owns are the input method's: the Enter that picks
@@ -153,7 +159,7 @@ export function blockKeys(editor: Editor & BlockTyping) {
         return;
       }
       const key = event.key.toLowerCase();
-      if (meta && (event.shiftKey ? key === "s" : ["b", "i", "u", "e"].includes(key))) {
+      if (meta && (event.shiftKey ? key === "s" || key === "e" : ["b", "i", "u", "e"].includes(key))) {
         event.preventDefault();
         return;
       }
@@ -229,6 +235,38 @@ export function blockKeys(editor: Editor & BlockTyping) {
         event.preventDefault();
         openMoveTo([block.id]);
         return;
+      }
+      // ⌘⇧V (and ⌘⌥⇧V): paste plain text without inline formatting.
+      if (shortcut === "v" && event.shiftKey) {
+        const range = selectionOffsets(element) ?? { start: caretOffset(element), end: caretOffset(element) };
+        if (isMyGo() && !event.altKey) {
+          event.preventDefault();
+          void readSystemClipboardText().then((text) => {
+            if (text === null) {
+              toast(t("Could not read the clipboard"), "error");
+              return;
+            }
+            if (text) pastePlainText(block, text, range);
+          });
+          return;
+        }
+        // In browsers, let native Paste / Paste-and-Match-Style fire and strip formatting in onBlockPaste.
+        pastePlainNext.current = true;
+        window.setTimeout(() => { pastePlainNext.current = false; }, 300);
+        return;
+      }
+      // ⌘⇧E: insert or edit an inline TeX equation at the caret or selection.
+      if (shortcut === "e" && event.shiftKey && !event.altKey && block.kind !== "file") {
+        const selected = blocksRef.current ? selectedBlockRanges(blocksRef.current) : [];
+        if (selected.length <= 1) {
+          event.preventDefault();
+          const caret = caretOffset(element);
+          const range = selectionOffsets(element) ?? { start: caret, end: caret };
+          const rect = caretRect(element) ?? element.getBoundingClientRect();
+          closeMenus();
+          openInlineMath(inlineMathMenuForRange(block, range.start, range.end, caretAnchor(rect)));
+          return;
+        }
       }
       const mark = markForKey(event);
       if (mark) {

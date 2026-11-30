@@ -1,4 +1,4 @@
-import { Baseline, ChevronDown, Database, Group, Link2 } from "lucide-react";
+import { Baseline, ChevronDown, Database, Group, Link2, Radical } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Popover } from "../../components/Popover";
 import { imeComposing } from "../../core/keyboard";
@@ -103,6 +103,7 @@ export function FormatToolbar({
   onTurnIntoDatabase,
   onSetLink,
   onColor,
+  onInlineMath,
   onMakeBlock,
   onClose,
   onReturn,
@@ -116,6 +117,8 @@ export function FormatToolbar({
   onTurnIntoDatabase?(): void;
   onSetLink(href: string | undefined): void;
   onColor(color: ContentColor | undefined): void;
+  /** Turn the selected text into an inline equation (single block only). */
+  onInlineMath?(): void;
   onMakeBlock(): void;
   onClose(): void;
   /** Puts the caret back on the words the toolbar was opened for — after
@@ -200,6 +203,18 @@ export function FormatToolbar({
                 <Icon size={15} />
               </button>
             ))}
+            {onInlineMath ? (
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={t("Inline equation")}
+                title={t("Inline equation")}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={onInlineMath}
+              >
+                <Radical size={15} />
+              </button>
+            ) : null}
             <button
               type="button"
               ref={linkRef}

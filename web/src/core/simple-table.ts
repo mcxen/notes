@@ -71,9 +71,15 @@ export interface TableGrid {
   header_column: boolean;
 }
 
-/** A cell's words: marks and safe links, never a mention (6). */
+/** A cell's words: marks, safe links, and inline TeX kept as `$...$`, never other mentions (6). */
 export function normalizeCell(value: unknown): InlineContent {
-  return normalizeInlineContent(value).filter((run) => !run.mention);
+  return normalizeInlineContent(
+    normalizeInlineContent(value).flatMap((run) => {
+      if (!run.mention) return [run];
+      if (run.mention.kind === "math") return [{ text: `$${run.mention.tex}$`, ...(run.marks ? { marks: run.marks } : {}) }];
+      return [];
+    }),
+  );
 }
 
 function normalizeWidth(value: unknown): number | undefined {

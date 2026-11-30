@@ -222,3 +222,30 @@ func TestClipboardWatcherQueue(t *testing.T) {
 		t.Fatalf("expected clean state on disable, got %+v", st)
 	}
 }
+
+func TestBuildManualClipboardPayload(t *testing.T) {
+	// Text + Notes HTML preserves both plain text and internal HTML metadata.
+	got := buildManualClipboardPayload("hello\r\nworld", `<div data-notes-blocks="{}"><p>hello</p></div>`, nil)
+	if got.Kind != "html" || got.Text != "hello\nworld" || !strings.Contains(got.HTML, "data-notes-blocks") {
+		t.Fatalf("unexpected text+html payload: %+v", got)
+	}
+
+	// Plain text only returns normalized newlines.
+	got = buildManualClipboardPayload("line1\r\nline2", "", nil)
+	if got.Kind != "text" || got.Text != "line1\nline2" || got.HTML != "" {
+		t.Fatalf("unexpected plain payload: %+v", got)
+	}
+
+	// Image-only HTML + PNG bytes prefers image payload.
+	pngBytes := makeTestPNG(t, 12, 12)
+	got = buildManualClipboardPayload("", `<img src="x.png">`, pngBytes)
+	if got.Kind != "image" || got.Image == "" || got.ImageType != "image/png" {
+		t.Fatalf("unexpected image payload: %+v", got)
+	}
+
+	// Empty clipboard returns zero payload.
+	got = buildManualClipboardPayload("", "", nil)
+	if got.Kind != "" || got.Text != "" || got.HTML != "" || got.Image != "" {
+		t.Fatalf("expected empty payload, got %+v", got)
+	}
+}

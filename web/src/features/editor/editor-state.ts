@@ -18,6 +18,7 @@ import type { Rendered } from "./layout";
 import type { MentionItem } from "./mentions";
 import type { BlockTextRange, PendingTextSelection } from "./selection";
 import type { Command } from "./SlashMenu";
+import type { InlineMathState } from "./InlineMathPopover";
 import type { TimeMenuState } from "./TimePicker";
 
 /* What the editor and the pieces it is made of share: where the caret goes
@@ -98,6 +99,8 @@ export interface Editor {
   setSlash: Dispatch<SetStateAction<SlashState | null>>;
   /** Opens the time picker on the line where a "/" command was typed. */
   openTimeMenu(menu: TimeMenuState): void;
+  /** Opens the inline equation popover over a range or an existing math token. */
+  openInlineMath(menu: InlineMathState): void;
   slashIndex: number;
   setSlashIndex: Dispatch<SetStateAction<number>>;
   slashDismissed: RefObject<{ blockId: string; from: number } | null>;
@@ -143,6 +146,7 @@ export interface Editor {
   toast(message: string, tone?: ToastTone): void;
   clipboardGhost: ClipboardGhostState | null;
   adoptingClip: RefObject<boolean>;
+  pastePlainNext: RefObject<boolean>;
 }
 
 /** Keys that move the caret without typing. */

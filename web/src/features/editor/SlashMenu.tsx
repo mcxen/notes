@@ -1,4 +1,4 @@
-import { CalendarDays, Clock, Columns2, Columns3, Database, LayoutGrid, LayoutList, Workflow } from "lucide-react";
+import { CalendarDays, Clock, Columns2, Columns3, Database, LayoutGrid, LayoutList, Radical, Workflow } from "lucide-react";
 import type { ComponentType } from "react";
 import type { BlockKind, DatabaseViewKind } from "../../core/types";
 import { BLOCK_DEFINITIONS, DatabaseIcon, PageIcon } from "./block-registry";
@@ -20,8 +20,9 @@ export interface Command {
   /** `page` leaves a child page; `database-inline` draws a new database right
    *  here, opening on `view`; `database-page` makes a full-page database and
    *  leaves a link to it, which is what `/database` used to do; `time` opens
-   *  the time picker, which writes the time as plain text. */
-  action?: "page" | "database-inline" | "database-page" | "time" | "columns" | "mermaid";
+   *  the time picker, which writes the time as plain text; `inline-math`
+   *  opens the inline equation popover at the caret. */
+  action?: "page" | "database-inline" | "database-page" | "time" | "inline-math" | "columns" | "mermaid";
   view?: DatabaseViewKind;
   /** `columns`: how many. */
   count?: number;
@@ -37,6 +38,12 @@ const COMMANDS: Command[] = [
     kind: definition.kind,
     ...(definition.shortcuts[0] ? { hint: definition.shortcuts[0] } : {}),
   }] : [])),
+  {
+    id: "inline-math", label: "Inline equation", hint: "$x$",
+    icon: Radical, group: "Basic",
+    aliases: ["equation", "math", "latex", "tex", "katex", "formula", "inline", "行内公式", "行内表达式", "公式", "表达式", "数学"],
+    action: "inline-math",
+  },
   {
     id: "time", label: "Date and time",
     icon: Clock, group: "Basic", aliases: ["time", "date", "now", "timestamp", "clock"], action: "time",

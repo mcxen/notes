@@ -67,7 +67,7 @@ func (b *builder) htmlTable(parent string, inner []string) {
 		var line []string
 		for _, cell := range reCell.FindAllStringSubmatch(row[1], -1) {
 			words := reBreak.ReplaceAllString(cell[2], " ")
-			words = html.UnescapeString(reTag.ReplaceAllString(words, ""))
+			words = html.UnescapeString(stripTagsOutsideMath(words))
 			line = append(line, strings.TrimSpace(strings.Join(strings.Fields(words), " ")))
 		}
 		cells = append(cells, line)

@@ -17,6 +17,23 @@ import { inlineFromNodes, keptOffset } from "./rich-text";
 import { focusRange, selectionOffsets } from "./selection";
 import { t } from "../../i18n";
 
+const CLEAN_MARK_TAGS = new Set(["STRONG", "EM", "U", "S", "CODE", "A", "BR"]);
+
+/** Whether a non-source block's contenteditable contains only Notes' own
+ *  canonical markup (no inline styles, fonts, or un-modeled wrapper elements). */
+function holdsCleanMarkup(root: Element): boolean {
+  for (const element of root.querySelectorAll("*")) {
+    if (element.classList.contains("mention")) continue;
+    if (element.hasAttribute("style")) return false;
+    if (element.tagName === "SPAN") {
+      if (!element.hasAttribute("data-color")) return false;
+      continue;
+    }
+    if (!CLEAN_MARK_TAGS.has(element.tagName)) return false;
+  }
+  return true;
+}
+
 /** One `contenteditable` per block.
  *
  * A block without the caret is simply drawn from the model. A block WITH the
@@ -90,7 +107,8 @@ export const InlineEditor = memo(function InlineEditor({
       // Words and mentions both: a mention swapped for another is a change
       // even though the text around it is the same.
       const agree = showing
-        ? marks ? sameInlineContent(showing, block.content) : inlineSignature(showing) === inlineSignature(block.content)
+        ? holdsCleanMarkup(element)
+          && (marks ? sameInlineContent(showing, block.content) : inlineSignature(showing) === inlineSignature(block.content))
         : html === drawn.current && shown === wanted;
       if (agree) return;
       const selection = selectionOffsets(element);

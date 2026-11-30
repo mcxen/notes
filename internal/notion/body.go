@@ -118,24 +118,38 @@ func (b *builder) parse(lines []string, parent string) {
 				i++
 			}
 			b.add(under, markdown.Block{Kind: "code", Language: language, Runs: []markdown.Run{{Text: strings.Join(code, "\n")}}})
-		case strings.HasPrefix(body, "$$"):
-			text := strings.TrimPrefix(body, "$$")
-			if end := strings.LastIndex(text, "$$"); end >= 0 {
-				text = text[:end]
+		case isDisplayMathLine(lines, i, body):
+			var text string
+			if body == "$$" {
+				var formula []string
+				for i+1 < len(lines) {
+					i++
+					if strings.TrimSpace(lines[i]) == "$$" {
+						break
+					}
+					formula = append(formula, strings.TrimSpace(lines[i]))
+				}
+				text = strings.Join(formula, "\n")
+			} else if strings.HasSuffix(body, "$$") && len(body) >= 4 {
+				text = body[2 : len(body)-2]
 			} else {
 				var formula []string
-				if strings.TrimSpace(text) != "" {
-					formula = append(formula, strings.TrimSpace(text))
+				if first := strings.TrimSpace(strings.TrimPrefix(body, "$$")); first != "" {
+					formula = append(formula, first)
 				}
 				for i+1 < len(lines) {
 					i++
-					if end := strings.Index(lines[i], "$$"); end >= 0 {
-						if rest := strings.TrimSpace(lines[i][:end]); rest != "" {
+					trimmed := strings.TrimSpace(lines[i])
+					if trimmed == "$$" {
+						break
+					}
+					if strings.HasSuffix(trimmed, "$$") {
+						if rest := strings.TrimSpace(strings.TrimSuffix(trimmed, "$$")); rest != "" {
 							formula = append(formula, rest)
 						}
 						break
 					}
-					formula = append(formula, strings.TrimSpace(lines[i]))
+					formula = append(formula, trimmed)
 				}
 				text = strings.Join(formula, "\n")
 			}
@@ -283,7 +297,7 @@ func (b *builder) toggle(parent string, inner []string) {
 	text := strings.Join(inner, "\n")
 	title := ""
 	if m := reSummary.FindStringSubmatchIndex(text); m != nil {
-		title = strings.TrimSpace(reTag.ReplaceAllString(text[m[2]:m[3]], ""))
+		title = strings.TrimSpace(text[m[2]:m[3]])
 		text = text[:m[0]] + text[m[1]:]
 	}
 	id := b.add(parent, markdown.Block{Kind: "toggle", Runs: b.runs(title)})
@@ -335,12 +349,14 @@ func (c *converter) resolveLocal(target string) string {
 	return clean(path.Join(c.dir, target))
 }
 
-// runs reads the words of a line: marks, links between pages, pictures.
+// runs reads the words of a line: marks, links between pages, pictures, and inline math.
 func (b *builder) runs(s string) []markdown.Run {
+	s, maths := maskMath(s)
 	s = strings.ReplaceAll(s, "<br>", " ")
 	s = strings.ReplaceAll(s, "<br/>", " ")
 	s = strings.ReplaceAll(s, "<br />", " ")
 	var out []markdown.Run
+	afterStart := len(b.after)
 	push := func(text string) {
 		for _, r := range markWords(text) {
 			out = append(out, r)
@@ -370,7 +386,10 @@ func (b *builder) runs(s string) []markdown.Run {
 		}
 		s = s[at[1]:]
 	}
-	return out
+	for k := afterStart; k < len(b.after); k++ {
+		b.after[k].Runs = restoreMath(b.after[k].Runs, maths)
+	}
+	return restoreMath(out, maths)
 }
 
 // picture is a picture of the export drawn among the words, or the words of
@@ -435,10 +454,159 @@ func isNotionAddress(address string) bool {
 	return regexp.MustCompile(`(?i)^https?://(?:www\.)?notion\.(?:so|site|com)/`).MatchString(address)
 }
 
-// escapes are the characters Notion writes after a backslash.
-var escapes = strings.NewReplacer(`\*`, "", `\_`, "", `\[`, "", `\]`, "", "\\`", "", `\~`, "", `\\`, "", `\<`, "", `\>`, "", `\#`, "", `\|`, "", `\(`, "", `\)`, "")
+// isDisplayMathLine distinguishes block-level `$$...$$` equations (single-line
+// or fenced) from paragraphs that happen to start with an inline `$$...$$`
+// equation followed by prose, another equation, or an unclosed `$$`.
+func isDisplayMathLine(lines []string, i int, body string) bool {
+	if body == "$$" {
+		for j := i + 1; j < len(lines); j++ {
+			if strings.TrimSpace(lines[j]) == "$$" {
+				return true
+			}
+		}
+		return false
+	}
+	if !strings.HasPrefix(body, "$$") {
+		return false
+	}
+	rest := body[2:]
+	if strings.HasSuffix(rest, "$$") && len(rest) >= 2 && !strings.Contains(rest[:len(rest)-2], "$$") {
+		return true
+	}
+	if strings.Contains(rest, "$$") {
+		return false
+	}
+	// Multi-line `$$first\nsecond$$` without a blank line before the closing `$$`.
+	for j := i + 1; j < len(lines); j++ {
+		trimmed := strings.TrimSpace(lines[j])
+		if trimmed == "" || strings.HasPrefix(trimmed, "```") {
+			return false
+		}
+		if trimmed == "$$" || (!strings.HasPrefix(trimmed, "$$") && strings.HasSuffix(trimmed, "$$")) {
+			return true
+		}
+	}
+	return false
+}
 
-var unescapes = strings.NewReplacer("", "*", "", "_", "", "[", "", "]", "", "`", "", "~", "", `\`, "", "<", "", ">", "", "#", "", "|", "", "(", "", ")")
+// rewriteInlineMath walks s while keeping backtick code spans intact, calling
+// onMath for each inline equation and onOutside (if non-nil) for outside segments.
+func rewriteInlineMath(s string, onMath func(raw, tex string) string, onOutside func(seg string) string) string {
+	var b strings.Builder
+	writeOutside := func(seg string) {
+		if seg == "" {
+			return
+		}
+		if onOutside != nil {
+			b.WriteString(onOutside(seg))
+		} else {
+			b.WriteString(seg)
+		}
+	}
+	last := 0
+	for i := 0; i < len(s); {
+		if s[i] == '`' {
+			if end := strings.IndexAny(s[i+1:], "`\n"); end >= 0 && s[i+1+end] == '`' {
+				writeOutside(s[last:i])
+				closeIdx := i + 1 + end
+				b.WriteString(s[i : closeIdx+1])
+				i = closeIdx + 1
+				last = i
+				continue
+			}
+		}
+		if s[i] == '$' {
+			if tex, n, ok := markdown.ScanInlineMath(s, i); ok {
+				writeOutside(s[last:i])
+				b.WriteString(onMath(s[i:i+n], tex))
+				i += n
+				last = i
+				continue
+			}
+		}
+		i++
+	}
+	writeOutside(s[last:])
+	return b.String()
+}
+
+func maskMath(s string) (string, []string) {
+	if !strings.ContainsRune(s, '$') {
+		return s, nil
+	}
+	var maths []string
+	masked := rewriteInlineMath(s, func(_raw, tex string) string {
+		idx := len(maths)
+		maths = append(maths, tex)
+		return "\ue100" + strconv.Itoa(idx) + "\ue101"
+	}, nil)
+	return masked, maths
+}
+
+func stripTagsOutsideMath(s string) string {
+	return rewriteInlineMath(s, func(raw, _tex string) string {
+		return raw
+	}, func(seg string) string {
+		return reTag.ReplaceAllString(seg, "")
+	})
+}
+
+func restoreMath(runs []markdown.Run, maths []string) []markdown.Run {
+	if len(maths) == 0 {
+		return runs
+	}
+	var out []markdown.Run
+	for _, run := range runs {
+		if run.Mention != nil || !strings.ContainsRune(run.Text, '\ue100') {
+			out = append(out, run)
+			continue
+		}
+		text := run.Text
+		for len(text) > 0 {
+			start := strings.IndexRune(text, '\ue100')
+			if start < 0 {
+				part := run
+				part.Text = text
+				out = append(out, part)
+				break
+			}
+			rest := text[start+len("\ue100"):]
+			end := strings.IndexRune(rest, '\ue101')
+			idx, err := -1, error(nil)
+			if end > 0 {
+				idx, err = strconv.Atoi(rest[:end])
+			}
+			if end <= 0 || err != nil || idx < 0 || idx >= len(maths) {
+				part := run
+				part.Text = text[:start+len("\ue100")]
+				out = append(out, part)
+				text = rest
+				continue
+			}
+			if start > 0 {
+				part := run
+				part.Text = text[:start]
+				out = append(out, part)
+			}
+			// Mentions keep emphasis/underline/strike/color, never code or link.
+			out = append(out, markdown.Run{
+				Bold:      run.Bold,
+				Italic:    run.Italic,
+				Underline: run.Underline,
+				Strike:    run.Strike,
+				Color:     run.Color,
+				Mention:   map[string]any{"kind": "math", "tex": html.UnescapeString(maths[idx])},
+			})
+			text = rest[end+len("\ue101"):]
+		}
+	}
+	return out
+}
+
+// escapes are the characters Notion writes after a backslash.
+var escapes = strings.NewReplacer(`\*`, "", `\_`, "", `\[`, "", `\]`, "", "\\`", "", `\~`, "", `\\`, "", `\<`, "", `\>`, "", `\#`, "", `\|`, "", `\(`, "", `\)`, "", `\$`, "")
+
+var unescapes = strings.NewReplacer("", "*", "", "_", "", "[", "", "]", "", "`", "", "~", "", `\`, "", "<", "", ">", "", "#", "", "|", "", "(", "", ")", "", "$")
 
 var reUnderline = regexp.MustCompile(`(?is)<u>(.*?)</u>`)
 

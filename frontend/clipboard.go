@@ -671,3 +671,60 @@ func (n *Notebooks) ConsumeClipboardMatch(ctx context.Context, text string) erro
 	}
 	return nil
 }
+
+func buildManualClipboardPayload(text, html string, imgBytes []byte) ClipboardPayload {
+	if len(imgBytes) > 0 && len(imgBytes) <= clipboardMaxImage && (strings.TrimSpace(text) == "" || isImageOnlyHTML(html)) {
+		return ClipboardPayload{
+			Kind:      "image",
+			Image:     base64.StdEncoding.EncodeToString(imgBytes),
+			ImageType: "image/png",
+			ImageName: fmt.Sprintf("clipboard-%s.png", time.Now().Format("20060102-150405")),
+		}
+	}
+	if len(text) > clipboardMaxText {
+		text = ""
+	}
+	if len(html) > clipboardMaxText {
+		html = ""
+	}
+	norm := normalizeNewlines(text)
+	if norm == "" && strings.TrimSpace(html) == "" {
+		return ClipboardPayload{}
+	}
+	kind := "text"
+	if strings.TrimSpace(html) != "" {
+		kind = "html"
+	}
+	return ClipboardPayload{
+		Kind: kind,
+		Text: norm,
+		HTML: html,
+	}
+}
+
+// ReadClipboard reads the current OS clipboard on demand for explicit paste and
+// paste-as-plain-text commands, preserving internal Notes HTML metadata.
+func (n *Notebooks) ReadClipboard(ctx context.Context) (ClipboardPayload, error) {
+	formats := mygo.Clipboard.Formats()
+	hasFmt := func(target transfer.Format) bool { return slices.Contains(formats, target) }
+	if hasFmt(transfer.FileList) && !hasFmt(transfer.HTML) {
+		return ClipboardPayload{}, nil
+	}
+
+	hasImg := hasFmt(transfer.PNG)
+	hasTxt := hasFmt(transfer.Text) || hasFmt(transfer.Markdown) || len(formats) == 0
+	hasHTML := hasFmt(transfer.HTML)
+
+	var text, html string
+	if hasTxt {
+		text = mygo.Clipboard.ReadText()
+	}
+	if hasHTML {
+		html = mygo.Clipboard.ReadHTML()
+	}
+	var imgBytes []byte
+	if hasImg && (strings.TrimSpace(text) == "" || isImageOnlyHTML(html)) {
+		imgBytes = mygo.Clipboard.ReadImage()
+	}
+	return buildManualClipboardPayload(text, html, imgBytes), nil
+}

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createBlock } from "../../core/block-tree";
+import { MENTION_CHAR } from "../../core/inline-content";
 import type { BlockTree } from "../../core/types";
-import { pageToHtml } from "./html";
+import { bodyToHtml, pageToHtml } from "./html";
 
 function page(blocks: ReturnType<typeof createBlock>[]): string {
   const tree: BlockTree = { by_id: Object.fromEntries(blocks.map((block) => [block.id, block])) };
@@ -22,6 +23,16 @@ describe("HTML export of an equation", () => {
   it("keeps a newline in the source", () => {
     const html = page([createBlock("m", "math", { content: [{ text: "a\nb" }] })]);
     expect(html).toContain("<pre class=\"math\">$$a\nb$$</pre>");
+  });
+
+  it("writes inline equations as $tex$ or typesets them via hooks", () => {
+    const block = createBlock("p", "text", {
+      content: [{ text: "Let " }, { text: MENTION_CHAR, mention: { kind: "math", tex: "a<b" }, marks: { bold: true } }],
+    });
+    expect(page([block])).toContain('<p>Let <strong><span class="math-inline">$a&lt;b$</span></strong></p>');
+    const tree: BlockTree = { by_id: { p: block } };
+    expect(bodyToHtml(tree, () => "", undefined, { inlineMath: (src) => `<span class="katex">${src}</span>` }))
+      .toContain('<p>Let <strong><span class="math-inline"><span class="katex">a<b</span></span></strong></p>');
   });
 });
 

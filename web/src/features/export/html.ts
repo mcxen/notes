@@ -1,7 +1,7 @@
 import { lineLink, orderedBlocks } from "../../core/block-tree";
 import { normalizeEmbed } from "../../core/embeds";
 import { isImageType } from "../../core/files";
-import { escapeHtml, inlinePlainText, inlineToHtml } from "../../core/inline-content";
+import { escapeHtml, inlinePlainText, inlineToHtml, wrapMarksHtml } from "../../core/inline-content";
 import { tableCells, tableGrid, tableToHtml } from "../../core/simple-table";
 import type { Block, BlockKind, BlockTree, InlineContent } from "../../core/types";
 import { readableTree, type FileRef } from "../editor/adapters";
@@ -11,6 +11,7 @@ import { readableTree, type FileRef } from "../editor/adapters";
  *  null to keep the export's plainer form. */
 export interface HtmlHooks {
   math?(source: string): string | null;
+  inlineMath?(source: string): string | null;
   diagram?(source: string): string | null;
   /** A line that stands for a page (a link to a sub-page, or a database shown in
    *  place when `expanded`), or null to leave it as the page's name. */
@@ -26,17 +27,30 @@ interface Draw {
 
 const LIST_TAG: Partial<Record<BlockKind, "ul" | "ol">> = { bullet: "ul", todo: "ul", numbered: "ol" };
 
-/** A line's words as HTML, its pictures as <img> where the export keeps them. */
-function inlineHtml(content: InlineContent, fileRef: FileRef | undefined): string {
+/** A line's words as HTML, its pictures as <img> where the export keeps them,
+ *  and its inline equations typeset (or kept as `$tex$`). */
+function inlineHtml(content: InlineContent, fileRef: FileRef | undefined, hooks?: HtmlHooks): string {
   let html = "";
   let words: InlineContent = [];
   const flush = () => { if (words.length) html += inlineToHtml(words); words = []; };
   for (const run of content) {
-    if (run.mention?.kind !== "image") { words.push(run); continue; }
-    flush();
-    const file = run.mention.file;
-    const where = fileRef?.(file);
-    html += where ? `<img src="${escapeHtml(encodeURI(where))}" alt="${escapeHtml(file.name)}">` : `<span>${escapeHtml(file.name)}</span>`;
+    if (run.mention?.kind === "image") {
+      flush();
+      const file = run.mention.file;
+      const where = fileRef?.(file);
+      html += where ? `<img src="${escapeHtml(encodeURI(where))}" alt="${escapeHtml(file.name)}">` : `<span>${escapeHtml(file.name)}</span>`;
+      continue;
+    }
+    if (run.mention?.kind === "math") {
+      flush();
+      const typeset = hooks?.inlineMath?.(run.mention.tex);
+      const math = typeset
+        ? `<span class="math-inline">${typeset}</span>`
+        : `<span class="math-inline">$${escapeHtml(run.mention.tex)}$</span>`;
+      html += wrapMarksHtml(math, run.marks);
+      continue;
+    }
+    words.push(run);
   }
   flush();
   return html;
@@ -60,7 +74,7 @@ function blocksHtml(tree: BlockTree, parentId: string | null, draw: Draw): strin
 
 function blockHtml(tree: BlockTree, block: Block, draw: Draw): string {
   const { fileRef, hooks } = draw;
-  const inner = inlineHtml(block.content, fileRef);
+  const inner = inlineHtml(block.content, fileRef, hooks);
   const children = blocksHtml(tree, block.id, draw);
   const shown = draw.lines.get(block.id);
   if (shown) {
@@ -141,7 +155,7 @@ export function bodyToHtml(tree: BlockTree, titleOf: (pageId: string) => string,
       if (link) lines.set(block.id, link);
     }
   }
-  return blocksHtml(readableTree(tree, titleOf, Boolean(fileRef)), null, { fileRef, hooks, lines });
+  return blocksHtml(readableTree(tree, titleOf, { pictures: Boolean(fileRef), math: true }), null, { fileRef, hooks, lines });
 }
 
 /** A page as a whole HTML document: its name, its lines, its pictures where the

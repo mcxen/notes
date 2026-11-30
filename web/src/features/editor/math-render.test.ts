@@ -8,8 +8,15 @@ describe("renderMath", () => {
   it("typesets a formula", () => {
     const rendered = renderMath(katex, "E=mc^2");
     expect(rendered.error).toBeUndefined();
-    expect(rendered.html).toContain("katex");
+    expect(rendered.html).toContain("katex-display");
     expect(rendered.html).not.toContain("katex-error");
+  });
+
+  it("typesets an inline formula without display mode", () => {
+    const rendered = renderMath(katex, "E=mc^2", false);
+    expect(rendered.error).toBeUndefined();
+    expect(rendered.html).toContain("katex");
+    expect(rendered.html).not.toContain("katex-display");
   });
 
   it("shows a formula KaTeX cannot parse", () => {

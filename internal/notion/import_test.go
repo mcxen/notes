@@ -542,3 +542,134 @@ func TestAnExportOfManyPagesImportsQuickly(t *testing.T) {
 func itoa(n int) string { return strconv.Itoa(n) }
 
 func nowMillis() int64 { return time.Now().UnixMilli() }
+
+func TestInlineEquationsInNotionExport(t *testing.T) {
+	files := map[string]string{
+		"Math " + idHome + ".md": `# Math
+
+$$E = mc^2$$ is Einstein's formula.
+
+$$a_1$$ and $$b_2$$ on one line.
+
+$$unclosed stays text
+
+$$
+f(x) = x^2
+$$
+
+Order $x<y, z>0$ and $a<b$ plus $c>d$.
+
+Expectation $f[x](y)$ and $\mathbb{E}[X](t)$ here.
+
+Styled **$u \\ v$** and <u>$\|x\_1\|$</u> with literal \$5 and ` + "`$z$`" + `.
+
+<details>
+<summary>Toggle $x<y, z>0$</summary>
+
+Inside $$p + q$$ works.
+
+</details>
+
+<table>
+<tr><th>Expr</th><th>LinkLike</th></tr>
+<tr><td>$x<y, z>0$</td><td>$f[x](y)$</td></tr>
+</table>
+`,
+	}
+	lib, rep, _ := importExport(t, files, "")
+	if len(rep.Warnings) != 0 {
+		t.Fatalf("unexpected warnings (e.g. broken links inside math): %v", rep.Warnings)
+	}
+	blocks := lib.text("Math")
+	top, underToggle := blocks[:0:0], blocks[:0:0]
+	for _, b := range blocks {
+		if b.ParentID == "" {
+			top = append(top, b)
+		} else {
+			underToggle = append(underToggle, b)
+		}
+	}
+	if len(top) != 9 || len(underToggle) != 1 {
+		t.Fatalf("blocks count = %d (top=%d, child=%d), want 9+1: %+v", len(blocks), len(top), len(underToggle), blocks)
+	}
+
+	mathTexes := func(runs []markdown.Run) []string {
+		var out []string
+		for _, r := range runs {
+			if r.Mention != nil && r.Mention["kind"] == "math" {
+				out = append(out, r.Mention["tex"].(string))
+			}
+		}
+		return out
+	}
+
+	// 1. Line-leading inline $$...$$ stays a text paragraph and keeps trailing prose.
+	if got := mathTexes(top[0].Runs); top[0].Kind != "text" || len(got) != 1 || got[0] != "E = mc^2" {
+		t.Fatalf("leading inline $$: %+v", top[0])
+	}
+	if words := markdown.Words(top[0], nameless); words != "E = mc^2 is Einstein's formula." {
+		t.Fatalf("leading inline $$ words = %q", words)
+	}
+
+	// 2. Two inline $$...$$ on one line stay a text paragraph.
+	if top[1].Kind != "text" || strings.Join(mathTexes(top[1].Runs), ",") != "a_1,b_2" {
+		t.Fatalf("two inline $$: %+v", top[1])
+	}
+
+	// 3. Unclosed $$ stays text; fenced $$ becomes display math block.
+	if top[2].Kind != "text" || markdown.Words(top[2], nameless) != "$$unclosed stays text" {
+		t.Fatalf("unclosed $$: %+v", top[2])
+	}
+	if top[3].Kind != "math" || markdown.Words(top[3], nameless) != "f(x) = x^2" {
+		t.Fatalf("display $$: %+v", top[3])
+	}
+
+	// 4. < and > inside inline equations are not stripped by HTML tag removal.
+	if got := mathTexes(top[4].Runs); strings.Join(got, " | ") != "x<y, z>0 | a<b | c>d" {
+		t.Fatalf("< and > in math: got %v (runs=%+v)", got, top[4].Runs)
+	}
+
+	// 5. [...](...) inside inline equations stays math instead of splitting into links.
+	if got := mathTexes(top[5].Runs); strings.Join(got, " | ") != `f[x](y) | \mathbb{E}[X](t)` {
+		t.Fatalf("link syntax in math: got %v (runs=%+v)", got, top[5].Runs)
+	}
+
+	// 6. Bold/underline, LaTeX backslashes, escaped literal \$5, and inline code `$z$`.
+	var boldOK, underlineOK, codeOK bool
+	for _, r := range top[6].Runs {
+		if r.Mention != nil && r.Mention["kind"] == "math" {
+			if r.Mention["tex"] == `u \\ v` && r.Bold {
+				boldOK = true
+			}
+			if r.Mention["tex"] == `\|x\_1\|` && r.Underline {
+				underlineOK = true
+			}
+		}
+		if r.Code && r.Text == "$z$" {
+			codeOK = true
+		}
+	}
+	if !boldOK || !underlineOK || !codeOK || !strings.Contains(markdown.Words(top[6], nameless), "literal $5") {
+		t.Fatalf("styled/escaped runs = %+v", top[6].Runs)
+	}
+
+	// 7. Toggle summary & child, plus HTML table cells keep equations intact.
+	if top[7].Kind != "toggle" || strings.Join(mathTexes(top[7].Runs), ",") != "x<y, z>0" {
+		t.Fatalf("toggle summary: %+v", top[7])
+	}
+	if underToggle[0].ParentID != top[7].ID || strings.Join(mathTexes(underToggle[0].Runs), ",") != "p + q" {
+		t.Fatalf("toggle child: %+v", underToggle[0])
+	}
+	tbl := top[8].Table
+	rows := tbl["rows"].(map[string]any)
+	cells := rows["row2"].(map[string]any)["cells"].(map[string]any)
+	if col1 := markdown.StoredText(cells["col1"]); col1 != "" {
+		// StoredText is "" for mention-only cells; verify via inlineMarkdown.
+		t.Fatalf("expected col1 stored mention, got text %q", col1)
+	}
+	row2 := markdown.FromRecord("t", map[string]any{"kind": "text", "content": cells["col1"]})
+	row2c2 := markdown.FromRecord("t2", map[string]any{"kind": "text", "content": cells["col2"]})
+	if strings.Join(mathTexes(row2.Runs), ",") != "x<y, z>0" || strings.Join(mathTexes(row2c2.Runs), ",") != "f[x](y)" {
+		t.Fatalf("table cell math = %+v / %+v", row2.Runs, row2c2.Runs)
+	}
+}

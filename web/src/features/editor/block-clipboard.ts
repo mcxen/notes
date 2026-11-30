@@ -132,20 +132,45 @@ export function readBlocks(data: Pick<DataTransfer, "getData">): CopiedBlocks | 
   return { tree, cut: payload.cut === true, source: typeof payload.source === "string" ? payload.source : "" };
 }
 
-/** Text of more than one line (or a single-line Markdown image) as blocks
- *  and the pictures it names. A single line of plain words is not blocks: it
- *  is pasted among the words like anything typed. */
+/** Text of more than one line (or a single-line Markdown image or equation) as
+ *  blocks and the pictures it names. A single line of plain words is not
+ *  blocks: it is pasted among the words like anything typed. */
 export function textToFragment(text: string, idFactory: () => string): HtmlFragment | null {
   const trimmed = text.trim();
   if (!trimmed) return null;
   const fragment = markdownToFragment(text, idFactory);
   if (!Object.keys(fragment.tree.by_id).length) return null;
-  if (!/\r?\n/.test(trimmed) && fragment.images.length === 0) return null;
+  const blocks = Object.values(fragment.tree.by_id);
+  const hasMath = blocks.some((block) => block.kind === "math" || block.content.some((run) => run.mention?.kind === "math"));
+  if (!/\r?\n/.test(trimmed) && fragment.images.length === 0 && !hasMath) return null;
   return fragment;
 }
 
 export function textToBlocks(text: string, idFactory: () => string): BlockTree | null {
   return textToFragment(text, idFactory)?.tree ?? null;
+}
+
+/** Multi-line plain text turned directly into plain text blocks, with zero
+ *  Markdown or inline formatting interpreted. Returns null for empty or
+ *  single-line text (handled inline in the target block). */
+export function plainTextToFragment(text: string, idFactory: () => string): HtmlFragment | null {
+  const normalized = text.replace(/\r\n?/g, "\n").replace(/\n$/, "");
+  if (!normalized || !/\n/.test(normalized)) return null;
+  const byId: Record<string, Block> = {};
+  let order = 0;
+  for (const line of normalized.split("\n")) {
+    if (!line.trim()) continue;
+    order += 1;
+    const id = idFactory();
+    byId[id] = {
+      id,
+      kind: "text",
+      content: [{ text: line }],
+      parent_id: null,
+      order: order * 1024,
+    };
+  }
+  return Object.keys(byId).length ? { tree: { by_id: byId }, images: [] } : null;
 }
 
 function isBareAutolink(text: string, marks?: InlineMarks): boolean {
@@ -159,7 +184,7 @@ function isBareAutolink(text: string, marks?: InlineMarks): boolean {
 function isPlainTextFragment(fragment: HtmlFragment): boolean {
   if (fragment.images.length > 0) return false;
   return Object.values(fragment.tree.by_id).every(
-    (block) => block.kind === "text" && block.content.every((run) => isBareAutolink(run.text, run.marks)),
+    (block) => block.kind === "text" && block.content.every((run) => !run.mention && isBareAutolink(run.text, run.marks)),
   );
 }
 

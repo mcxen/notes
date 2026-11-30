@@ -1,7 +1,9 @@
 import { linkifyContent } from "../../core/autolink";
 import {
   inlinePlainText,
+  insertToken,
   isKeptLink,
+  MENTION_CHAR,
   normalizeInlineContent,
   replaceRange,
   sameInlineContent,
@@ -10,6 +12,7 @@ import {
   splitInlineContent,
 } from "../../core/inline-content";
 import type { InlineContent, InlineMarks } from "../../core/types";
+import { MATH_SOURCE_LIMIT } from "./math-render";
 
 interface Rule {
   pattern: RegExp;
@@ -42,16 +45,42 @@ interface Reader {
   read(match: RegExpExecArray, marks: InlineMarks): InlineContent;
 }
 
-/** What a line of Markdown holds: its marks, each read again inside but
- *  code; a [link](…) to the web or a page; and the `<br>` a table's cell
- *  writes for a line break. */
-const READERS: readonly Reader[] = [
-  ...RULES.map((rule): Reader => ({
+/** Currency-safe inline equations: `$...$` (Pandoc/GitHub rules) and `$$...$$`. */
+const INLINE_MATH_DOUBLE = /(?<!\\)\$\$((?:[^$\n\\`]|\\.)+?)\$\$/;
+const INLINE_MATH_SINGLE = /(?<![\\$])\$(?!\s)((?:[^$\n\\`]|\\.)+?)(?<!\s)\$(?![\d$])/;
+const CLOSED_MATH = [
+  { pattern: new RegExp(`(?:${INLINE_MATH_DOUBLE.source})$`), single: false },
+  { pattern: /(?<![\\$])\$(?!\s)((?:[^$\n\\`]|\\.)+?)(?<!\s)\$$/, single: true },
+] as const;
+
+function mathReader(pattern: RegExp): Reader {
+  return {
+    pattern: new RegExp(pattern.source, "g"),
+    read: (match, marks) => {
+      const tex = match[1].trim();
+      if (!tex || tex.length > MATH_SOURCE_LIMIT) return [{ text: match[0], marks }];
+      return [{ text: MENTION_CHAR, mention: { kind: "math", tex }, marks }];
+    },
+  };
+}
+
+function ruleReader(rule: Rule): Reader {
+  return {
     pattern: new RegExp(rule.pattern.source, "g"),
     read: (match, marks) => rule.marks.code
       ? [{ text: match[1], marks: { ...marks, ...rule.marks } }]
       : markdownRuns(match[1], { ...marks, ...rule.marks }),
-  })),
+  };
+}
+
+/** What a line of Markdown holds: code first, then inline math (so TeX underscores
+ *  and stars stay TeX), then the remaining marks, a [link](…) to the web or a
+ *  page, and the `<br>` a table's cell writes for a line break. */
+const READERS: readonly Reader[] = [
+  ruleReader(RULES[0]),
+  mathReader(INLINE_MATH_DOUBLE),
+  mathReader(INLINE_MATH_SINGLE),
+  ...RULES.slice(1).map(ruleReader),
   {
     pattern: /\[([^\]\n]+)\]\(([^\s)]+)\)/g,
     read: (match, marks) => isKeptLink(match[2]) ? markdownRuns(match[1], { ...marks, link: match[2] }) : [{ text: match[0], marks }],
@@ -105,8 +134,9 @@ export interface TypingResume {
 export function collapseInlineMarkdown(
   content: InlineContent,
   caret: number,
-): { content: InlineContent; caret: number; resume: TypingResume } | null {
-  const head = inlinePlainText(content).slice(0, caret);
+): { content: InlineContent; caret: number; resume?: TypingResume } | null {
+  const fullText = inlinePlainText(content);
+  const head = fullText.slice(0, caret);
   for (const rule of CLOSED) {
     const match = rule.pattern.exec(head);
     if (!match) continue;
@@ -118,6 +148,19 @@ export function collapseInlineMarkdown(
       caret: at,
       resume: { at, content: collapsed, marks: sliceInlineContent(content, start, start + 1)[0]?.marks },
     };
+  }
+  const nextChar = fullText[caret] ?? "";
+  for (const math of CLOSED_MATH) {
+    if (math.single && /[\d$]/.test(nextChar)) continue;
+    const match = math.pattern.exec(head);
+    if (!match) continue;
+    const start = caret - match[0].length;
+    const span = sliceInlineContent(content, start, caret);
+    if (span.some((run) => run.mention || run.marks?.code)) continue;
+    const tex = match[1].trim();
+    if (!tex || tex.length > MATH_SOURCE_LIMIT) continue;
+    const inserted = insertToken(content, start, caret, { kind: "math", tex });
+    return { content: inserted.content, caret: inserted.caret };
   }
   return null;
 }

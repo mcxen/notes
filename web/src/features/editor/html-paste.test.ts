@@ -118,6 +118,24 @@ describe("content copied from a web page", () => {
     expect(runs.find((run) => run.text === "both")?.marks).toMatchObject({ italic: true, strike: true });
   });
 
+  it("reads semantic tags and block-level inline styles while dropping unsupported web formatting", () => {
+    const fragment = read(
+      '<p><del>gone</del> <strike>old</strike> <ins>added</ins> <kbd>Cmd</kbd> <mark>note</mark> <i style="font-style:normal">upright</i></p>'
+      + '<div style="font-weight:700">Styled line</div>'
+      + '<p><a href="https://example.com" style="text-decoration:underline;font-weight:700">Bold link</a></p>',
+    )!;
+    const blocks = orderedBlocks(fragment.tree);
+    expect(blocks).toHaveLength(3);
+    expect(blocks[0].content.find((r) => r.text === "gone")?.marks).toEqual({ strike: true });
+    expect(blocks[0].content.find((r) => r.text === "old")?.marks).toEqual({ strike: true });
+    expect(blocks[0].content.find((r) => r.text === "added")?.marks).toEqual({ underline: true });
+    expect(blocks[0].content.find((r) => r.text === "Cmd")?.marks).toEqual({ code: true });
+    expect(blocks[0].content.find((r) => r.text === "note")?.marks).toEqual({ color: "yellow_background" });
+    expect(blocks[0].content.find((r) => r.text === "upright")?.marks).toBeUndefined();
+    expect(blocks[1].content.find((r) => r.text === "Styled line")?.marks).toEqual({ bold: true });
+    expect(blocks[2].content.find((r) => r.text === "Bold link")?.marks).toEqual({ link: "https://example.com", bold: true });
+  });
+
   it("takes only so many pictures and so many blocks", () => {
     const many = Array.from({ length: MAX_PASTED_IMAGES + 10 }, (_, i) => `<img src="https://example.com/${i}.png" alt="n${i}">`).join("");
     const fragment = read(many)!;
@@ -136,5 +154,24 @@ describe("content copied from a web page", () => {
     expect(languages('<pre><code class="language-go">SELECT * FROM t;</code></pre>')).toEqual(["go"]);
     expect(languages('<pre data-lang="Java">x</pre>')).toEqual(["java"]);
     expect(languages("<pre>hello there</pre>")).toEqual([undefined]);
+  });
+
+  it("reads KaTeX, MathML, and exported inline/display equations", () => {
+    const katexHtml = '<p>Let <span class="katex"><annotation encoding="application/x-tex">x^2</annotation></span> and <span class="math-inline">$a+b$</span> hold.</p>'
+      + '<span class="katex-display"><span class="katex"><annotation encoding="application/x-tex">E = mc^2</annotation></span></span>'
+      + '<p>Greek <math alttext="\\alpha + \\beta"></math></p>';
+    const fragment = read(katexHtml)!;
+    const blocks = orderedBlocks(fragment.tree);
+    expect(blocks.map((block) => block.kind)).toEqual(["text", "math", "text"]);
+    expect(blocks[0].content.filter((run) => run.mention?.kind === "math").map((run) => run.mention)).toEqual([
+      { kind: "math", tex: "x^2" },
+      { kind: "math", tex: "a+b" },
+    ]);
+    expect(inlinePlainText(blocks[1].content)).toBe("E = mc^2");
+    expect(blocks[2].content.find((run) => run.mention)?.mention).toEqual({ kind: "math", tex: "\\alpha + \\beta" });
+
+    // Single inline equation pasted alone still yields a fragment.
+    const single = read('<span class="math-inline">$y_0$</span>')!;
+    expect(Object.values(single.tree.by_id)[0].content).toEqual([{ text: "\u2063", mention: { kind: "math", tex: "y_0" } }]);
   });
 });

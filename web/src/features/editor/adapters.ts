@@ -1,6 +1,12 @@
 import { BLOCK_ORDER_STEP, createBlock } from "../../core/block-tree";
 import { normalizeEmbed } from "../../core/embeds";
-import { type DescribeMention, inlinePlainText, inlineReadable, isKeptLink } from "../../core/inline-content";
+import {
+  type DescribeMention,
+  inlinePlainText,
+  inlineReadable,
+  isKeptLink,
+  type KeepMentions,
+} from "../../core/inline-content";
 import { isMarkdownTableStart, markdownTableLines, tableFromCells, tableGrid, tableToMarkdown } from "../../core/simple-table";
 import { isImageType } from "../../core/files";
 import type { Block, BlockKind, BlockTree, InlineContent, InlineMarks, SimpleTable, StoredFile } from "../../core/types";
@@ -39,7 +45,8 @@ function wrapMarkdown(value: string, marks?: InlineMarks): string {
 export type FileRef = (file: StoredFile) => string | null;
 
 export function inlineContentToMarkdown(content: InlineContent, describe: DescribeMention, fileRef?: FileRef): string {
-  // The bytes stay in Notes; outside it a picture is Markdown's, by its name.
+  // The bytes stay in Notes; outside it a picture is Markdown's, by its name,
+  // and an inline equation writes `$tex$`.
   const parts: string[] = [];
   let words: InlineContent = [];
   const flush = () => {
@@ -47,12 +54,17 @@ export function inlineContentToMarkdown(content: InlineContent, describe: Descri
     words = [];
   };
   for (const run of content) {
-    if (run.mention?.kind !== "image") {
-      words.push(run);
+    if (run.mention?.kind === "image") {
+      flush();
+      parts.push(`![${run.mention.file.name}](${encodeURI(fileRef?.(run.mention.file) ?? run.mention.file.name)})`);
       continue;
     }
-    flush();
-    parts.push(`![${run.mention.file.name}](${encodeURI(fileRef?.(run.mention.file) ?? run.mention.file.name)})`);
+    if (run.mention?.kind === "math") {
+      flush();
+      parts.push(wrapMarkdown(`$${run.mention.tex}$`, run.marks));
+      continue;
+    }
+    words.push(run);
   }
   flush();
   return parts.join("");
@@ -140,7 +152,7 @@ function parseMarkdown(value: string, idFactory: () => string): MarkdownDraft[] 
     // A line that only starts with `$$` (`$$x`) stays text, so an unclosed
     // opener cannot swallow the rest of the page.
     const mathTrimmed = line.trim();
-    if ((mathTrimmed.startsWith("$$") && mathTrimmed.endsWith("$$") && mathTrimmed.length >= 4) || mathTrimmed === "$$") {
+    if ((mathTrimmed.startsWith("$$") && mathTrimmed.endsWith("$$") && mathTrimmed.length >= 4 && !mathTrimmed.slice(2, -2).includes("$$")) || mathTrimmed === "$$") {
       let source = "";
       if (mathTrimmed === "$$") {
         const indent = " ".repeat(Math.floor((line.match(/^[ \t]*/)?.[0].length ?? 0) / 2) * 2);
@@ -283,11 +295,11 @@ function markdownLine(block: Block, number: number, describe: DescribeMention, f
 
 /** What a page block — or a mention — reads as outside Notes: the page's
  *  name; a date mention, the date written out. */
-export function readableTree(tree: BlockTree, titleOf: (pageId: string) => string, keepPictures = false): BlockTree {
+export function readableTree(tree: BlockTree, titleOf: (pageId: string) => string, keep: KeepMentions = false): BlockTree {
   const describe = readableDescriber(titleOf);
   const byId: Record<string, Block> = {};
   for (const block of Object.values(tree.by_id)) {
-    byId[block.id] = { ...block, content: inlineReadable(block.content, describe, keepPictures) };
+    byId[block.id] = { ...block, content: inlineReadable(block.content, describe, keep) };
   }
   return { by_id: byId };
 }
@@ -299,8 +311,9 @@ export function readableTree(tree: BlockTree, titleOf: (pageId: string) => strin
 export function blockTreeToMarkdown(source: BlockTree, titleOf: (pageId: string) => string, fileRef?: FileRef): string {
   const describe = readableDescriber(titleOf);
   // Outside Notes nothing is folded: a toggle's lines are all written.
-  // A picture among the words stays one when the export keeps the files (`fileRef`).
-  return layout(readableTree(source, titleOf, Boolean(fileRef)), () => true).rows
+  // A picture among the words stays one when the export keeps the files (`fileRef`),
+  // and inline equations always write `$tex$` in Markdown.
+  return layout(readableTree(source, titleOf, { pictures: Boolean(fileRef), math: true }), () => true).rows
     .map(({ block, depth, index }) => `${"  ".repeat(depth)}${markdownLine(block, index, describe, fileRef)}`)
     .join("\n");
 }

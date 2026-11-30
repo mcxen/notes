@@ -168,6 +168,82 @@ export function consumeClipboardMatch(text: string): void {
   void Notebooks.consumeClipboardMatch(text).catch(() => undefined);
 }
 
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      const comma = result.indexOf(",");
+      resolve(comma >= 0 ? result.slice(comma + 1) : "");
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("read failed"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+/** Reads the current system clipboard on demand for explicit context-menu
+ *  Paste / Paste as plain text. Returns null when reading is unavailable or
+ *  permission was denied, and an empty-kind payload when the clipboard is empty. */
+export async function readSystemClipboard(): Promise<ClipboardPayload | null> {
+  if (isMyGo()) {
+    try {
+      return await Notebooks.readClipboard();
+    } catch {
+      return null;
+    }
+  }
+  if (typeof navigator === "undefined" || !navigator.clipboard) return null;
+  if (typeof navigator.clipboard.read === "function") {
+    try {
+      const entries = await navigator.clipboard.read();
+      for (const entry of entries) {
+        const text = entry.types.includes("text/plain") ? await (await entry.getType("text/plain")).text() : "";
+        const html = entry.types.includes("text/html") ? await (await entry.getType("text/html")).text() : "";
+        const imageType = entry.types.find((type) => type.startsWith("image/"));
+        if (imageType && (!text.trim() || !html.trim())) {
+          const blob = await entry.getType(imageType);
+          const image = await blobToBase64(blob);
+          if (image) {
+            return { id: "", kind: "image", text, html, image, imageType, imageName: "clipboard.png" };
+          }
+        }
+        if (text || html) {
+          return { id: "", kind: html ? "html" : "text", text, html };
+        }
+      }
+      return { id: "", kind: "" };
+    } catch {
+      // Fall back to readText when ClipboardItem read is unsupported or restricted.
+    }
+  }
+  if (typeof navigator.clipboard.readText === "function") {
+    try {
+      const text = await navigator.clipboard.readText();
+      return { id: "", kind: text ? "text" : "", text };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function readSystemClipboardText(): Promise<string | null> {
+  if (isMyGo()) {
+    try {
+      const payload = await Notebooks.readClipboard();
+      return payload?.text ?? "";
+    } catch {
+      return null;
+    }
+  }
+  if (typeof navigator === "undefined" || !navigator.clipboard?.readText) return null;
+  try {
+    return await navigator.clipboard.readText();
+  } catch {
+    return null;
+  }
+}
+
 export function resetClipboardStoreForTest(): void {
   clearPruneTimer();
   enabled = false;

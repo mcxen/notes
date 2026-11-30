@@ -4,7 +4,7 @@ import { kindForKeys } from "./block-shortcuts";
 import { imeComposing } from "../../core/keyboard";
 import { createBlock, orderedBlocks } from "../../core/block-tree";
 import { inlineFromText } from "../../core/inline-content";
-import { writeBlocks, type CopiedBlocks } from "./block-clipboard";
+import { plainTextToFragment, writeBlocks, type CopiedBlocks } from "./block-clipboard";
 import {
   checkLines,
   extractFragment,
@@ -25,7 +25,7 @@ import type { Editor } from "./editor-state";
 export function useSelectedBlockKeys(editor: Editor): void {
   const {
     page, readOnly, tree, rows, blocksRef, blockSelection, setBlockSelection, selectedIds, setBlockMenu,
-    executeOnBlocks, titleOf, deleteSelected, duplicateSelected, openMoveTo, anchorFor, pastedBlocks, adoptCutPages,
+    executeOnBlocks, titleOf, deleteSelected, duplicateSelected, openMoveTo, anchorFor, pastedBlocks, adoptCutPages, pastePlainNext,
   } = editor;
   useEffect(() => {
     if (!blockSelection || readOnly || !selectedIds.length) return;
@@ -162,10 +162,19 @@ export function useSelectedBlockKeys(editor: Editor): void {
     // Pasted with blocks selected, blocks land after them and are selected.
     const onPaste = (event: globalThis.ClipboardEvent) => {
       if (typing(event.target) || !event.clipboardData) return;
-      const text = event.clipboardData.getData("text/plain").trim();
+      const plainOnly = pastePlainNext.current;
+      pastePlainNext.current = false;
+      const raw = event.clipboardData.getData("text/plain");
+      const trimmed = raw.replace(/\r\n?/g, "\n").trim();
       const lineId = createId("block");
-      const pasted = pastedBlocks(event.clipboardData)
-        ?? (text ? { incoming: null, fragment: { by_id: { [lineId]: createBlock(lineId, "text", { content: inlineFromText(text) }) } } } : null);
+      const pasted = plainOnly
+        ? (() => {
+            const multi = plainTextToFragment(raw, () => createId("block"));
+            if (multi) return { incoming: null, fragment: multi.tree };
+            return trimmed ? { incoming: null, fragment: { by_id: { [lineId]: createBlock(lineId, "text", { content: inlineFromText(trimmed) }) } } } : null;
+          })()
+        : pastedBlocks(event.clipboardData)
+          ?? (trimmed ? { incoming: null, fragment: { by_id: { [lineId]: createBlock(lineId, "text", { content: inlineFromText(trimmed) }) } } } : null);
       const after = topLevelBlocks(tree, selectedIds).at(-1);
       if (!pasted || !after) return;
       event.preventDefault();

@@ -20,6 +20,7 @@ export function mentionDescriber(
   const describe: DescribeMention = (mention) => {
     if (mention.kind === "date") return { label: dateLabel(mention.date, now()) };
     if (mention.kind === "image") return { label: mention.file.name };
+    if (mention.kind === "math") return { label: mention.tex };
     const page = pages()[mention.page_id];
     if (!page) return { label: t("No access"), state: "missing" };
     const state = page.archived ? "trashed" as const : here.includes(page.id) ? "here" as const : undefined;
@@ -43,7 +44,8 @@ export function readableDescriber(titleOf: (pageId: string) => string): Describe
   return (mention) => ({
     label: mention.kind === "page" ? titleOf(mention.page_id) || "Untitled"
       : mention.kind === "image" ? mention.file.name
-        : dateLabel(mention.date),
+        : mention.kind === "math" ? mention.tex
+          : dateLabel(mention.date),
   });
 }
 
@@ -221,7 +223,7 @@ function setData(element: HTMLElement, key: "label" | "icon" | "glyph" | "state"
 export function repaintMentions(root: HTMLElement, describe: DescribeMention): void {
   for (const token of root.querySelectorAll<HTMLElement>(".mention[data-mention]")) {
     const mention = mentionFromAttributes((name) => token.getAttribute(`data-${name}`) ?? undefined);
-    if (!mention) continue;
+    if (!mention || mention.kind === "math" || mention.kind === "image") continue;
     const view = describe(mention);
     setData(token, "label", view.label);
     setData(token, "icon", view.icon);

@@ -53,13 +53,32 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             notes="$RUNNER_TEMP/notes.md"
-            cat > "$notes" <<'EOF'
+            version="${GITHUB_REF_NAME#v}"
+            changelog_notes=""
+            if [ -f CHANGELOG.md ]; then
+              changelog_notes="$(awk -v ver="$version" '
+                /^## / {
+                  if (in_sec) exit
+                  h = $2
+                  gsub(/^\[|\].*$/, "", h)
+                  sub(/^v/, "", h)
+                  if (h == ver) { in_sec = 1; next }
+                }
+                in_sec { print }
+              ' CHANGELOG.md)"
+            fi
+            : > "$notes"
+            if [ -n "$changelog_notes" ]; then
+              printf '%s\n\n' "$changelog_notes" >> "$notes"
+            fi
+            cat >> "$notes" <<'EOF'
           ## Before you install
 
           - The macOS app is signed ad hoc and not notarized. After dragging it to Applications, open it with right-click › Open the first time, or run `xattr -dr com.apple.quarantine /Applications/Notes.app`.

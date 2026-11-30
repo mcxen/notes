@@ -49,9 +49,9 @@ func Run() error {
 	notebooks.onVisibility = actions.applyDock
 	app.WhenReady(func() {
 		st := actions.loadSettings()
-		applyUpdateSource(st.UpdateSource)
 		applyLanguage(st.Language)
 		rememberLanguage()
+		applyUpdateSource(st.UpdateSource)
 		app.SetMenu(appMenu(actions))
 		actions.installTray()
 		if err := actions.applyHotkey(st.Hotkey); err != nil {
@@ -64,6 +64,7 @@ func Run() error {
 	})
 	app.OnLocaleChanged(func(string) {
 		rememberLanguage()
+		applyUpdateSource(actions.loadSettings().UpdateSource)
 		actions.refreshMenu()
 		actions.retitle()
 	})
