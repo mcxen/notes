@@ -22,6 +22,7 @@ type statusOption struct{ id, name, group string }
 // column is one column of a database.
 type column struct {
 	id, name, kind string
+	formula        string   // a formula's expression
 	options        []string // a select's
 	statuses       []statusOption
 	defaultStatus  string // the id of the option a row reads as until one is set
@@ -60,7 +61,7 @@ func (lib library) columns(db string) []column {
 		if p == nil || str(p["id"]) == "" {
 			continue
 		}
-		c := column{id: str(p["id"]), name: str(p["name"]), kind: str(p["type"]), defaultStatus: str(p["default_status"])}
+		c := column{id: str(p["id"]), name: str(p["name"]), kind: str(p["type"]), defaultStatus: str(p["default_status"]), formula: str(p["formula"])}
 		if opts, ok := p["options"].([]any); ok {
 			for _, o := range opts {
 				if name := str(o); name != "" {
@@ -193,6 +194,8 @@ func (lib library) databaseLines(id string) string {
 				fmt.Fprintf(&b, "- %s (select): %s\n", c.name, strings.Join(c.options, ", "))
 			case "date":
 				fmt.Fprintf(&b, "- %s (date, YYYY-MM-DD)\n", c.name)
+			case "formula":
+				fmt.Fprintf(&b, "- %s (formula, computed by Notes, read-only): %s\n", c.name, c.formula)
 			default:
 				fmt.Fprintf(&b, "- %s (%s)\n", c.name, c.kind)
 			}

@@ -1,8 +1,15 @@
-import { ALargeSmall, Calendar, Hash, ImageIcon, ListFilter, Text as TextIcon, UserRound } from "lucide-react";
+import { ALargeSmall, Calendar, Hash, ImageIcon, ListFilter, Plus, Sigma, Text as TextIcon, UserRound } from "lucide-react";
+import { useRef, useState } from "react";
+import { useWorkspace } from "../../app/workspace-context";
+import { usePage } from "../../app/workspace-store";
+import { MenuItem, MenuList } from "../../components/Menu";
+import { Popover } from "../../components/Popover";
+import { rectOf } from "../../hooks/useAnchoredPosition";
 import { Avatar } from "../../components/Avatar";
 import { imeComposing } from "../../core/keyboard";
 import type { DatabaseProperty, NotePage } from "../../core/types";
-import { propertyName, propertyOptions, STATUS_GROUPS, statusOf, statusOptions } from "./database-model";
+import { addSelectOption, propertyName, propertyOptions, STATUS_GROUPS, statusOf, statusOptions } from "./database-model";
+import { computeFormula } from "./formula";
 import { ImageProperty } from "./ImageProperty";
 import { useColumnIcon } from "./property-icon-store";
 import { t } from "../../i18n";
@@ -29,6 +36,7 @@ export function TypeIcon({ type, size = 14 }: { type: DatabaseProperty["type"]; 
   if (type === "status") return <ListFilter size={size} />;
   if (type === "select") return <Hash size={size} />;
   if (type === "image") return <ImageIcon size={size} />;
+  if (type === "formula") return <Sigma size={size} />;
   return <TextIcon size={size} />;
 }
 
@@ -151,25 +159,11 @@ export function PropertyEditor({
       </span>
     );
   }
+  if (property.type === "formula") {
+    return <FormulaValue property={property} row={row} />;
+  }
   if (property.type === "select") {
-    // A select starts genuinely empty, the way an unset Notion property does.
-    const options = propertyOptions(property);
-    return (
-      <span className="db__cell db__cell--select">
-        {value ? <OptionTag property={property} value={value} /> : null}
-        <select
-          aria-label={propertyName(property)}
-          data-history-field={`property:${property.id}`}
-          value={value}
-          disabled={readOnly}
-          onChange={(event) => onChange(event.target.value)}
-          className="db__cell-select-input"
-        >
-          <option value="">{t("Empty")}</option>
-          {options.map((option) => <option key={option}>{option}</option>)}
-        </select>
-      </span>
-    );
+    return <SelectValue property={property} value={value} onChange={onChange} readOnly={readOnly} row={row} />;
   }
   if (property.type === "person") {
     return (
@@ -209,4 +203,101 @@ export function PropertyEditor({
     );
   }
   return <TextValue property={property} value={value} readOnly={readOnly} wrap={wrap} onChange={onChange} />;
+}
+
+/** A formula's result, computed from its row's other values — never typed. A
+ *  formula that cannot be worked out says so, with the reason on hover. */
+function FormulaValue({ property, row }: { property: DatabaseProperty; row?: NotePage }) {
+  const parent = usePage(row?.parent_id ?? "")?.database;
+  if (!row || !parent) return <span className="db__formula" />;
+  const result = computeFormula(property.formula ?? "", { row, properties: parent.properties }, property.id);
+  return result.ok
+    ? <span className="db__formula" aria-label={propertyName(property)}>{result.value}</span>
+    : <span className="db__formula is-error" title={result.error} aria-label={propertyName(property)}>#ERROR</span>;
+}
+
+/** A select: its value as a pill, and a picker that lists the options and —
+ *  as Notion's does — makes a new one from whatever is typed. */
+function SelectValue({
+  property,
+  value,
+  onChange,
+  readOnly,
+  row,
+}: {
+  property: DatabaseProperty;
+  value: string;
+  onChange(next: string): void;
+  readOnly: boolean;
+  row?: NotePage;
+}) {
+  const { updatePage, canEdit } = useWorkspace();
+  const databasePage = usePage(row?.parent_id ?? "");
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState("");
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const options = propertyOptions(property);
+  const needle = draft.trim();
+  const matches = options.filter((option) => option.toLowerCase().includes(needle.toLowerCase()));
+  const exact = options.some((option) => option.toLowerCase() === needle.toLowerCase());
+  const canCreate = Boolean(needle) && !exact && Boolean(databasePage?.database) && canEdit(databasePage?.id ?? "");
+
+  const close = () => {
+    setOpen(false);
+    setDraft("");
+  };
+  const choose = (next: string) => {
+    onChange(next);
+    close();
+  };
+  const create = () => {
+    const config = databasePage?.database;
+    const made = config ? addSelectOption(config, property.id, needle) : null;
+    if (!databasePage || !made) return;
+    updatePage(databasePage.id, { database: made });
+    choose(needle);
+  };
+
+  return (
+    <span className="db__cell db__cell--select">
+      {value ? <OptionTag property={property} value={value} /> : null}
+      <button
+        type="button"
+        ref={buttonRef}
+        aria-label={propertyName(property)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        data-history-field={`property:${property.id}`}
+        disabled={readOnly}
+        className="db__cell-select-input"
+        onClick={() => setOpen((was) => !was)}
+      />
+      <Popover open={open} anchor={open && buttonRef.current ? rectOf(buttonRef.current) : null} placement="bottom-start" label={propertyName(property)} onDismiss={close}>
+        <div className="select-menu">
+          <input
+            autoFocus
+            className="option-menu__name"
+            value={draft}
+            placeholder={t("Search or create an option…")}
+            aria-label={t("Search or create an option…")}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (imeComposing(event) || event.key !== "Enter") return;
+              event.preventDefault();
+              if (exact) choose(options.find((option) => option.toLowerCase() === needle.toLowerCase()) ?? needle);
+              else if (canCreate) create();
+              else if (matches.length === 1) choose(matches[0]);
+            }}
+          />
+          <MenuList label={propertyName(property)}>
+            {value && !needle ? <MenuItem label={t("Clear")} onSelect={() => choose("")} /> : null}
+            {matches.map((option) => (
+              <MenuItem key={option} label={option} selected={option === value} onSelect={() => choose(option)} />
+            ))}
+            {canCreate ? <MenuItem icon={<Plus size={16} />} label={`${t("Create")} “${needle}”`} onSelect={create} /> : null}
+          </MenuList>
+        </div>
+      </Popover>
+    </span>
+  );
 }

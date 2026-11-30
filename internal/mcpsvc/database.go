@@ -20,7 +20,7 @@ import (
 const maxStatusOptions = 100
 
 var (
-	validPropertyTypes = map[string]bool{"text": true, "select": true, "status": true, "date": true, "person": true, "image": true}
+	validPropertyTypes = map[string]bool{"text": true, "select": true, "status": true, "date": true, "person": true, "image": true, "formula": true}
 	validViewKinds     = map[string]bool{"table": true, "board": true, "list": true, "gallery": true, "calendar": true, "chart": true}
 	validOptionColors  = map[string]bool{
 		"default": true, "gray": true, "brown": true, "orange": true, "yellow": true,
@@ -571,10 +571,11 @@ type statusOptionSpecIn struct {
 
 type propertySpecIn struct {
 	Name          string               `json:"name" jsonschema:"the column's name"`
-	Type          string               `json:"type" jsonschema:"property type: text, select, status, date, person, or image"`
+	Type          string               `json:"type" jsonschema:"property type: text, select, status, date, person, image, or formula"`
 	Options       []string             `json:"options,omitempty" jsonschema:"choices for a select property"`
 	StatusOptions []statusOptionSpecIn `json:"status_options,omitempty" jsonschema:"custom options for a status property; omit to use Not started, In progress, Done"`
 	DefaultStatus string               `json:"default_status,omitempty" jsonschema:"the default option name for a status property"`
+	Formula       string               `json:"formula,omitempty" jsonschema:"expression for a formula property, e.g. prop(\"Price\") * prop(\"Qty\"); computed per row by Notes, never written to rows"`
 }
 
 type propertySummary struct {
@@ -583,6 +584,7 @@ type propertySummary struct {
 	Type          string   `json:"type"`
 	Options       []string `json:"options,omitempty"`
 	DefaultStatus string   `json:"default_status,omitempty"`
+	Formula       string   `json:"formula,omitempty"`
 }
 
 type createDatabaseIn struct {
@@ -749,7 +751,13 @@ type updateDatabaseIn struct {
 	AddProperties    []propertySpecIn   `json:"add_properties,omitempty" jsonschema:"new properties (columns) to add"`
 	RenameProperties []renamePropertyIn `json:"rename_properties,omitempty" jsonschema:"existing properties to rename"`
 	AddOptions       []addOptionsIn     `json:"add_options,omitempty" jsonschema:"new options to add to existing select or status properties"`
+	SetFormulas      []setFormulaIn     `json:"set_formulas,omitempty" jsonschema:"new expressions for existing formula properties"`
 	RemoveProperties []string           `json:"remove_properties,omitempty" jsonschema:"names of properties to remove from the database and its views"`
+}
+
+type setFormulaIn struct {
+	Property string `json:"property" jsonschema:"the formula property's name"`
+	Formula  string `json:"formula" jsonschema:"the new expression, e.g. prop(\"Price\") * prop(\"Qty\")"`
 }
 
 type updateDatabaseOut struct {
@@ -771,7 +779,7 @@ func (s *server) updateDatabase(_ context.Context, _ *mcp.CallToolRequest, in up
 		return nil, out, errors.New("title_name cannot be blank")
 	}
 	if strings.TrimSpace(in.Title) == "" && strings.TrimSpace(in.TitleName) == "" &&
-		len(in.AddProperties) == 0 && len(in.RenameProperties) == 0 && len(in.AddOptions) == 0 && len(in.RemoveProperties) == 0 {
+		len(in.AddProperties) == 0 && len(in.RenameProperties) == 0 && len(in.AddOptions) == 0 && len(in.SetFormulas) == 0 && len(in.RemoveProperties) == 0 {
 		return nil, out, errors.New("nothing to change: provide title, title_name, or property changes")
 	}
 
@@ -915,6 +923,18 @@ func (s *server) updateDatabase(_ context.Context, _ *mcp.CallToolRequest, in up
 			}
 		}
 
+		// 5. Set formulas.
+		for _, sf := range in.SetFormulas {
+			idx, err := lookupPropMap(props, sf.Property)
+			if err != nil {
+				return err
+			}
+			if str(props[idx]["type"]) != "formula" {
+				return fmt.Errorf("%s is a %s property, not a formula", str(props[idx]["name"]), str(props[idx]["type"]))
+			}
+			props[idx]["formula"] = strings.TrimSpace(sf.Formula)
+		}
+
 		// Write back into config.
 		propList := make([]any, len(props))
 		for i, p := range props {
@@ -1013,7 +1033,7 @@ func buildPropertyRecord(spec propertySpecIn, taken map[string]bool) (map[string
 	}
 	pType := strings.TrimSpace(strings.ToLower(spec.Type))
 	if !validPropertyTypes[pType] {
-		return nil, fmt.Errorf("property %q type %q must be text, select, status, date, person, or image", name, spec.Type)
+		return nil, fmt.Errorf("property %q type %q must be text, select, status, date, person, image, or formula", name, spec.Type)
 	}
 	if pType != "select" && len(spec.Options) > 0 {
 		return nil, fmt.Errorf("property %q of type %s does not accept options", name, pType)
@@ -1022,12 +1042,20 @@ func buildPropertyRecord(spec propertySpecIn, taken map[string]bool) (map[string
 		return nil, fmt.Errorf("property %q of type %s does not accept status_options or default_status", name, pType)
 	}
 
+	formula := strings.TrimSpace(spec.Formula)
+	if pType != "formula" && formula != "" {
+		return nil, fmt.Errorf("property %q of type %s does not accept a formula", name, pType)
+	}
 	prop := map[string]any{
 		"id":   newID("property"),
 		"name": name,
 		"type": pType,
 	}
 	switch pType {
+	case "formula":
+		if formula != "" {
+			prop["formula"] = formula
+		}
 	case "select":
 		opts := []any{}
 		seen := map[string]bool{}
@@ -1240,6 +1268,8 @@ func summarizePropMaps(props []map[string]any) []propertySummary {
 			Type: str(p["type"]),
 		}
 		switch s.Type {
+		case "formula":
+			s.Formula = str(p["formula"])
 		case "select":
 			for _, o := range asAnySlice(p["options"]) {
 				if name := str(o); name != "" {

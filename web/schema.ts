@@ -17,7 +17,7 @@ export const CONTENT_COLORS = [...COLOR_NAMES, ...COLOR_NAMES.map((name) => `${n
 export const COVER_IDS = ["slate", "dawn", "moss", "tide", "orchid", "clay", "ink", "paper"] as const;
 
 /** What a database's property holds, and the layouts of its views. */
-export const PROPERTY_TYPES = ["text", "select", "status", "date", "person", "image"] as const;
+export const PROPERTY_TYPES = ["text", "select", "status", "date", "person", "image", "formula"] as const;
 export const VIEW_KINDS = ["table", "board", "list", "gallery", "calendar", "chart"] as const;
 
 /** The member's colour schemes: the system's, or one held. */
@@ -101,6 +101,8 @@ const property = t.object({
   name: t.string(),
   type: t.choice(...PROPERTY_TYPES),
   options: t.list(t.string()).optional(),
+  /** A formula's expression, e.g. `prop("Price") * prop("Qty")`; computed per row, never stored on one. */
+  formula: t.string().optional(),
   /** The mark drawn beside the column's name, a key of `PROPERTY_ICONS`;
    *  unset, or unknown to a build, the type's. */
   icon: t.string().optional(),

@@ -94,6 +94,7 @@ import {
   propertyName,
   propertyOptions,
   propertyValue,
+  setPropertyFormula,
   recolorStatusOption,
   removeProperty,
   removeStatusOption,
@@ -167,7 +168,7 @@ function RowChips({
 }) {
   const chips = properties
     .filter((property) => property.id !== exclude)
-    .map((property) => ({ property, value: row.properties?.[property.id] ?? "" }))
+    .map((property) => ({ property, value: property.type === "formula" ? propertyValue(row, property, properties) : row.properties?.[property.id] ?? "" }))
     .filter((chip) => (chip.property.type === "image" ? rowImages(row, chip.property.id).length > 0 : chip.value))
     .slice(0, limit);
   if (!chips.length) return null;
@@ -400,6 +401,10 @@ function ColumnHead({
       aria-haspopup="menu"
       aria-expanded={open}
       onClick={(event) => onMenu(rectOf(event.currentTarget))}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        onMenu(rectOf(event.currentTarget));
+      }}
     >
       {content}
     </button>
@@ -1662,6 +1667,9 @@ export function DatabaseView({
           icon={menuProperty ? menuProperty.icon : config.title_icon}
           sort={sorts.find((sort) => sort.property_id === menuColumn)?.direction}
           wrap={menuColumn === TITLE_COLUMN || menuProperty?.type === "text" ? columnWraps(view, menuColumn) : undefined}
+          properties={properties}
+          previewRow={allRows[0]}
+          onFormula={(formula) => saveConfig(setPropertyFormula(config, menuColumn, formula))}
           statusEditing={menuProperty?.type === "status" ? statusEditing(menuProperty.id) : undefined}
           onRename={(name) => saveConfig(renameProperty(config, menuColumn, name))}
           onIcon={(icon) => saveConfig(setPropertyIcon(config, menuColumn, icon))}

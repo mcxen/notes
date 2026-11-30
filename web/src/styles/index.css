@@ -10504,3 +10504,35 @@ html .app-shell--skin-page .topbar {
 .app-shell--skin-seam .rail {
   box-shadow: none;
 }
+
+/* Formula columns and the select picker */
+.db__formula {
+  display: block;
+  min-height: var(--db-row, 33px);
+  padding: 7px 8px;
+  line-height: 19px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.db__formula.is-error { color: var(--danger, #d44c47); }
+
+button.db__cell-select-input { cursor: pointer; background: transparent; padding: 0; }
+
+.select-menu { display: flex; min-width: 200px; flex-direction: column; gap: 4px; padding: 4px; }
+.select-menu .option-menu__name { margin: 0; }
+
+.formula-editor { display: flex; width: 320px; flex-direction: column; gap: 6px; padding: 8px; }
+.formula-editor textarea {
+  width: 100%;
+  resize: vertical;
+  padding: 6px 8px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: inherit;
+  font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.formula-editor__preview { font-size: 12px; font-variant-numeric: tabular-nums; opacity: 0.85; }
+.formula-editor__preview.is-error { color: var(--danger, #d44c47); opacity: 1; }
+.formula-editor__help { font-size: 11px; line-height: 1.4; opacity: 0.55; }

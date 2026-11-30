@@ -35,8 +35,8 @@ export function rowsOf(pages: Record<string, NotePage>, databaseId: string): Not
 
 const TAGGED = new Set(["status", "select"]);
 
-function cell(row: NotePage, property: DatabaseProperty): string {
-  const value = propertyValue(row, property);
+function cell(row: NotePage, property: DatabaseProperty, all: readonly DatabaseProperty[]): string {
+  const value = propertyValue(row, property, all);
   if (!value) return "";
   if (!TAGGED.has(property.type)) return escapeHtml(value);
   // A status wears the colour of its option, as it does in Notes.
@@ -59,7 +59,7 @@ export function databaseTable(database: NotePage, ctx: BodyContext, counted: { t
       if (!address) counted.text += 1;
       const icon = emojiOf(row.icon);
       const title = `${icon ? `${escapeHtml(icon)} ` : ""}${address ? `<a href="${escapeHtml(encodeURI(address))}">${name}</a>` : name}`;
-      return `<tr><td>${title}</td>${properties.map((property) => `<td>${cell(row, property)}</td>`).join("")}</tr>`;
+      return `<tr><td>${title}</td>${properties.map((property) => `<td>${cell(row, property, config.properties)}</td>`).join("")}</tr>`;
     })
     .join("");
   return `<table class="db"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;

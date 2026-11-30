@@ -1,4 +1,5 @@
 import { COLOR_NAMES, PROPERTY_TYPES as DECLARED_PROPERTY_TYPES, VIEW_KINDS } from "../../../schema";
+import { formulaText } from "./formula";
 import { normalizeStoredFile } from "../../core/files";
 import type {
   DatabaseConfig,
@@ -23,6 +24,7 @@ export const PROPERTY_LABELS: Record<PropertyType, string> = {
   select: "Select",
   date: "Date",
   image: "Image",
+  formula: "Formula",
 };
 
 /** Every type a property can take, in the order Notion lists them — the
@@ -452,6 +454,7 @@ export function changePropertyType(
     : current.name;
   const next: DatabaseProperty = { id: current.id, name, type };
   if (current.icon !== undefined) next.icon = current.icon;
+  if (current.formula !== undefined) next.formula = current.formula;
   if (current.status_options !== undefined) next.status_options = current.status_options;
   if (current.default_status !== undefined) next.default_status = current.default_status;
   const held = rows.flatMap((row) => {
@@ -488,6 +491,28 @@ export function changePropertyType(
       delete next.filter;
       return next;
     }),
+  };
+}
+
+/** Adds `name` to a select's options. Null when it is blank, already there, or
+ *  the property is not a select. */
+export function addSelectOption(config: DatabaseConfig, propertyId: string, name: string): DatabaseConfig | null {
+  const clean = name.trim();
+  const property = config.properties.find((item) => item.id === propertyId);
+  if (!property || property.type !== "select" || !clean) return null;
+  const options = property.options ?? [];
+  if (options.includes(clean)) return null;
+  return {
+    ...config,
+    properties: config.properties.map((item) => (item.id === propertyId ? { ...item, options: [...options, clean] } : item)),
+  };
+}
+
+/** Sets a formula column's expression. */
+export function setPropertyFormula(config: DatabaseConfig, propertyId: string, formula: string): DatabaseConfig {
+  return {
+    ...config,
+    properties: config.properties.map((item) => (item.id === propertyId && item.type === "formula" ? { ...item, formula } : item)),
   };
 }
 
@@ -619,7 +644,8 @@ export function propertyOptions(property: DatabaseProperty): string[] {
  *  options — unset (or holding a name no option has), its default — because
  *  a board has to put the card SOMEWHERE, and the default is what an
  *  untouched task is. Every other property reads as exactly what is stored. */
-export function propertyValue(row: NotePage, property: DatabaseProperty): string {
+export function propertyValue(row: NotePage, property: DatabaseProperty, properties?: readonly DatabaseProperty[]): string {
+  if (property.type === "formula") return properties ? formulaText(property, row, properties) : "";
   const raw = row.properties?.[property.id];
   const value = typeof raw === "string" ? raw : "";
   return property.type === "status" ? statusOf(property, value).name : value;
@@ -864,7 +890,7 @@ export function viewRows(
 
   const filter = view.filter;
   const filtered = filter ? properties.find((property) => property.id === filter.property_id) : undefined;
-  if (filter && filtered) next = next.filter((page) => propertyValue(page, filtered) === filter.value);
+  if (filter && filtered) next = next.filter((page) => propertyValue(page, filtered, properties) === filter.value);
 
   // Rows alike on every key keep the order they were added in: toSorted is
   // stable.
@@ -872,7 +898,7 @@ export function viewRows(
     const property = properties.find((item) => item.id === sort.property_id);
     return {
       property,
-      read: (page: NotePage) => (property ? propertyValue(page, property) : page.title),
+      read: (page: NotePage) => (property ? propertyValue(page, property, properties) : page.title),
       sign: sort.direction === "desc" ? -1 : 1,
     };
   });

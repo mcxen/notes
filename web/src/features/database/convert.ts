@@ -200,8 +200,8 @@ export function databaseConvertible(pages: Record<string, NotePage>, databaseId:
 }
 
 /** A property's value as its view shows it (5). */
-function shownValue(row: NotePage, property: DatabaseProperty): string {
-  const value = propertyValue(row, property);
+function shownValue(row: NotePage, property: DatabaseProperty, properties: readonly DatabaseProperty[]): string {
+  const value = propertyValue(row, property, properties);
   return property.type === "date" ? (value ? formatDay(value) : "") : value;
 }
 
@@ -229,7 +229,7 @@ function blocksFromDatabase(
   const properties = config.properties.filter((property) => property.type !== "image");
   if (as === "table") {
     const header: InlineContent[] = [inlineFromText(titleName(config)), ...properties.map((property) => inlineFromText(propertyName(property)))];
-    const cells = rows.map((row) => [rowName(row), ...properties.map((property) => inlineFromText(shownValue(row, property)))]);
+    const cells = rows.map((row) => [rowName(row), ...properties.map((property) => inlineFromText(shownValue(row, property, config.properties)))]);
     const widths = shown ? [columnWidth(shown, TITLE_COLUMN), ...properties.map((property) => columnWidth(shown, property.id))] : [];
     return [createBlock(ids.block(), "table", {
       table: tableFromCells([header, ...cells], (kind) => (kind === "column" ? ids.column() : ids.row()), { headerRow: true, widths }),

@@ -1,11 +1,12 @@
-import { ArrowDown, ArrowLeftToLine, ArrowRightToLine, ArrowUp, ChevronRight, Copy, Repeat, SlidersHorizontal, TextWrap, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowLeftToLine, ArrowRightToLine, ArrowUp, ChevronRight, Copy, Sigma, Repeat, SlidersHorizontal, TextWrap, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { MenuDivider, MenuItem, MenuList } from "../../components/Menu";
 import { Popover } from "../../components/Popover";
 import { imeComposing } from "../../core/keyboard";
 import { rectOf, type AnchorRect } from "../../hooks/useAnchoredPosition";
-import type { DatabaseProperty, PropertyType } from "../../core/types";
+import type { DatabaseProperty, NotePage, PropertyType } from "../../core/types";
 import { PROPERTY_LABELS, PROPERTY_TYPES, sortable, TITLE_COLUMN } from "./database-model";
+import { computeFormula } from "./formula";
 import { PropertyIcon, TitleIcon, TypeIcon } from "./properties";
 import { PropertyIconPicker } from "./PropertyIconPicker";
 import { StatusOptionsMenu, type StatusEditing } from "./StatusOptions";
@@ -33,6 +34,9 @@ export function PropertyMenu({
   sort,
   wrap,
   statusEditing,
+  properties = [],
+  previewRow,
+  onFormula,
   onRename,
   onIcon,
   onChangeType,
@@ -59,6 +63,11 @@ export function PropertyMenu({
   wrap?: boolean;
   /** A Status's options, edited; absent for every other column. */
   statusEditing?: StatusEditing;
+  /** Every column of the database and a row to try a formula on. */
+  properties?: DatabaseProperty[];
+  previewRow?: NotePage;
+  /** A formula column's new expression. */
+  onFormula?(formula: string): void;
   onRename(name: string): void;
   /** A mark for the column, or null for its type's own. */
   onIcon(icon: string | null): void;
@@ -78,7 +87,13 @@ export function PropertyMenu({
   const statusRef = useRef<HTMLButtonElement | null>(null);
   // One thing opens beside the menu at a time: the mark's picker, the
   // status's options, or the types.
-  const [side, setSide] = useState<"icon" | "status" | "type" | null>(null);
+  const [side, setSide] = useState<"icon" | "status" | "type" | "formula" | null>(null);
+  const formulaRef = useRef<HTMLButtonElement | null>(null);
+  const flushFormula = useRef<(() => void) | null>(null);
+  // A formula column with nothing in it yet opens its editor straight away.
+  useEffect(() => {
+    if (property?.type === "formula" && !property.formula) setSide("formula");
+  }, [property?.type, property?.formula]);
   const column = property?.id ?? TITLE_COLUMN;
   const typeOpen = side === "type";
 
@@ -154,6 +169,23 @@ export function PropertyMenu({
                 <span className="menu__hint"><ChevronRight size={14} /></span>
               </button>
             ) : null}
+            {property?.type === "formula" && onFormula ? (
+              <button
+                type="button"
+                ref={formulaRef}
+                data-menu-item
+                role="menuitem"
+                aria-haspopup="dialog"
+                aria-expanded={side === "formula"}
+                className={`menu__item ${side === "formula" ? "is-active" : ""}`}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setSide((open) => (open === "formula" ? null : "formula"))}
+              >
+                <span className="menu__icon"><Sigma size={16} /></span>
+                <span className="menu__copy"><span className="menu__label">{t("Edit formula")}</span></span>
+                <span className="menu__hint"><ChevronRight size={14} /></span>
+              </button>
+            ) : null}
             {property ? (
               <>
                 <button
@@ -223,6 +255,18 @@ export function PropertyMenu({
         />
       ) : null}
 
+      {side === "formula" && property?.type === "formula" && onFormula && formulaRef.current ? (
+        <FormulaEditor
+          anchor={rectOf(formulaRef.current)}
+          property={property}
+          properties={properties}
+          previewRow={previewRow}
+          flush={flushFormula}
+          onFormula={onFormula}
+          onClose={() => setSide(null)}
+        />
+      ) : null}
+
       {side === "status" && property?.type === "status" && statusEditing && statusRef.current ? (
         <StatusOptionsMenu
           anchor={rectOf(statusRef.current)}
@@ -263,5 +307,83 @@ export function PropertyMenu({
         </Popover>
       ) : null}
     </>
+  );
+}
+
+/** A formula column's expression, typed into a box with the result for the
+ *  first row shown beneath it as it is typed. It is kept when the box loses
+ *  the caret, on ⌘/Ctrl+Enter, or when the menu goes. */
+function FormulaEditor({
+  anchor,
+  property,
+  properties,
+  previewRow,
+  flush,
+  onFormula,
+  onClose,
+}: {
+  anchor: AnchorRect;
+  property: DatabaseProperty;
+  properties: DatabaseProperty[];
+  previewRow?: NotePage;
+  flush: React.MutableRefObject<(() => void) | null>;
+  onFormula(formula: string): void;
+  onClose(): void;
+}) {
+  const [text, setText] = useState(property.formula ?? "");
+  const sent = useRef(property.formula ?? "");
+  const commit = () => {
+    if (text === sent.current) return;
+    sent.current = text;
+    onFormula(text);
+  };
+  useEffect(() => {
+    flush.current = commit;
+    return () => { flush.current = null; };
+  });
+  const preview = previewRow && text.trim() ? computeFormula(text, { row: previewRow, properties }, property.id) : null;
+
+  return (
+    <Popover
+      open
+      anchor={anchor}
+      placement="right-start"
+      role="dialog"
+      label={t("Edit formula")}
+      group={GROUP}
+      onDismiss={() => {
+        commit();
+        onClose();
+      }}
+    >
+      <div className="formula-editor">
+        <textarea
+          autoFocus
+          rows={3}
+          spellCheck={false}
+          value={text}
+          aria-label={t("Formula")}
+          placeholder={'prop("Price") * prop("Qty")'}
+          onChange={(event) => setText(event.target.value)}
+          onBlur={commit}
+          onKeyDown={(event) => {
+            if (imeComposing(event)) return;
+            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+              event.preventDefault();
+              commit();
+              onClose();
+            }
+          }}
+        />
+        {preview ? (
+          <div className={`formula-editor__preview ${preview.ok ? "" : "is-error"}`}>
+            {preview.ok ? `= ${preview.value}` : preview.error}
+          </div>
+        ) : null}
+        <div className="formula-editor__help">
+          {t("Columns: prop(\"Name\"). Operators: + - * / % ^ == != < > and or not. Functions: if, concat, round, floor, ceil, abs, min, max, sum, length, upper, lower, contains, replace, empty, toNumber, today, dateBetween.")}
+        </div>
+      </div>
+    </Popover>
   );
 }
