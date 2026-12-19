@@ -289,7 +289,10 @@ export const Notebooks = {
   info: bind<[], Info>("Notebooks.Info", () => []),
   /** Look returns the appearance the settings ask for. */
   look: bind<[], Look>("Notebooks.Look", () => []),
-  /** ReadClipboard reads the current OS clipboard payload for explicit paste actions. */
+  /**
+   * ReadClipboard reads the current OS clipboard on demand for explicit paste and
+   * paste-as-plain-text commands, preserving internal Notes HTML metadata.
+   */
   readClipboard: bind<[], ClipboardPayload>("Notebooks.ReadClipboard", () => []),
   /**
    * RunInTerminal runs a Bash code block's text in the system's terminal,
