@@ -5,7 +5,7 @@ import { imeComposing } from "../../core/keyboard";
 import { pageName } from "../../core/block-tree";
 import { useWorkspace } from "../../app/workspace-context";
 import { markRanges, queryWords, quickFind, type Excerpt, type Hit } from "./search";
-import { requestReveal } from "./reveal";
+import { clearReveal, requestReveal } from "./reveal";
 import { useUi } from "../../app/ui-context";
 import { useWorkspaceState } from "../../app/workspace-store";
 import { pageGlyph } from "../editor/block-registry";
@@ -56,6 +56,7 @@ export function QuickFind() {
   const words = useMemo(() => queryWords(query), [query]);
   const open = (hit: Hit) => {
     if (hit.blockId) requestReveal(hit.page.id, hit.blockId);
+    else clearReveal();
     selectPage(hit.page.id);
     setQuickFindOpen(false);
   };

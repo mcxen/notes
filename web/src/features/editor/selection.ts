@@ -7,6 +7,7 @@
  * ownership isolated. */
 
 import type { TextPoint } from "../../core/types";
+import type { FindMatch } from "./find";
 
 export interface BlockTextRange {
   blockId: string;
@@ -37,6 +38,19 @@ export function editableWithin(root: HTMLElement | null, blockId: string): HTMLE
   if (!root) return null;
   for (const editable of root.querySelectorAll<HTMLElement>(`[data-block-id="${CSS.escape(blockId)}"] .block__editable`)) {
     if (ownedBy(root, editable)) return editable;
+  }
+  return null;
+}
+
+/** A find hit addresses one editable block or a specific table cell. Use
+ *  row/column IDs (rather than index) and the editor's own DOM. */
+export function findFieldWithin(root: HTMLElement | null, match: FindMatch): HTMLElement | null {
+  if (!match.cell) return editableWithin(root, match.blockId);
+  if (!root) return null;
+  const { rowId, columnId } = match.cell;
+  const selector = `[data-block-id="${CSS.escape(match.blockId)}"] td[data-row-id="${CSS.escape(rowId)}"][data-column-id="${CSS.escape(columnId)}"] .stbl__text`;
+  for (const field of root.querySelectorAll<HTMLElement>(selector)) {
+    if (ownedBy(root, field)) return field;
   }
   return null;
 }

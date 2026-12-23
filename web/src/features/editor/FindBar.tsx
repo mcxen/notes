@@ -4,9 +4,9 @@ import { Tooltip } from "../../components/Tooltip";
 import { imeComposing } from "../../core/keyboard";
 import type { BlockTree } from "../../core/types";
 import { t } from "../../i18n";
-import { applyEditorTransaction, type EditorTransaction } from "./editor-commands";
-import { FIND_DEFAULTS, findInText, findInTree, replaceMatches, type FindMatch, type FindOptions } from "./find";
-import { domRangeIn, editableWithin } from "./selection";
+import { applyEditorTransaction } from "./editor-commands";
+import { FIND_DEFAULTS, findInText, findInTree, replaceMatches, type FindMatch, type FindOptions, type FindReplacement } from "./find";
+import { domRangeIn, findFieldWithin } from "./selection";
 
 /** What opens the bar: the words selected in the page, and whether the
  *  replace row is asked for. `n` changes each time, so that asking again
@@ -51,7 +51,7 @@ export function FindBar({
   tree: BlockTree;
   readOnly: boolean;
   request: FindRequest;
-  onReplace(transaction: EditorTransaction): void;
+  onReplace(transaction: FindReplacement): boolean;
   /** A match with no line on screen — under a folded toggle: open what hides it. */
   onShow(match: FindMatch): void;
   /** Closed; `current` is the match the page should put its selection on. */
@@ -85,15 +85,16 @@ export function FindBar({
 
   useLayoutEffect(() => {
     const lines = new Map<string, HTMLElement | null>();
-    const lineOf = (blockId: string) => {
-      if (!lines.has(blockId)) lines.set(blockId, editableWithin(root.current, blockId));
-      return lines.get(blockId) ?? null;
+    const lineOf = (found: FindMatch) => {
+      const key = JSON.stringify([found.blockId, found.cell?.rowId, found.cell?.columnId]);
+      if (!lines.has(key)) lines.set(key, findFieldWithin(root.current, found));
+      return lines.get(key) ?? null;
     };
     if (paintable()) {
       const others: Range[] = [];
       let now: Range | null = null;
       matches.forEach((found, at) => {
-        const line = lineOf(found.blockId);
+        const line = lineOf(found);
         if (!line) return;
         const range = domRangeIn(line, found.start, found.end);
         if (at === current) now = range;
@@ -103,7 +104,7 @@ export function FindBar({
       CSS.highlights.set(CURRENT, new Highlight(...(now ? [now] : [])));
     }
     if (!match || !wantsScroll.current) return;
-    const line = lineOf(match.blockId);
+    const line = lineOf(match);
     if (!line) {
       onShow(match);
       return;
@@ -112,7 +113,11 @@ export function FindBar({
     const rect = domRangeIn(line, match.start, match.end).getBoundingClientRect();
     // Only when it is out of sight, or under the bar: a word in view stays put.
     if (rect.top < 110 || rect.bottom > window.innerHeight - 40) {
-      (line.parentElement ?? line).scrollIntoView({ block: "center" });
+      (line.parentElement ?? line).scrollIntoView({ block: "center", inline: "nearest" });
+    } else if (match.cell) {
+      // A cell can be vertically visible but outside the table's horizontal
+      // scroll area; bring it into view without jumping the whole page.
+      line.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
   }, [current, match, matches, onShow, root, tree]);
 
@@ -131,16 +136,18 @@ export function FindBar({
     // The next one: the replacement may hold the words itself, and is stepped over.
     const inside = findInText(replacement, query, options).length;
     const next = findInTree(applyEditorTransaction(tree, change), query, options);
+    if (!onReplace(change)) return;
     wantsScroll.current = true;
     setIndex(next.length ? (current + inside) % next.length : 0);
-    onReplace(change);
   };
 
   const replaceAll = () => {
     if (!matches.length || readOnly) return;
     const change = replaceMatches(tree, matches, replacement);
-    if (change) onReplace(change);
-    setIndex(0);
+    if (change && onReplace(change)) {
+      wantsScroll.current = true;
+      setIndex(0);
+    }
   };
 
   const toggle = (name: keyof FindOptions) => {

@@ -110,3 +110,69 @@ describe("replaceMatches", () => {
     expect(replaceMatches(treeOf({ id: "a", content: plain("x") }), [], "y")).toBeNull();
   });
 });
+
+
+describe("find and replace in simple tables", () => {
+  const tableTree = () => treeOf(
+    { id: "above", content: plain("金属") },
+    {
+      id: "grid", kind: "table", content: [], parent_id: null,
+      table: {
+        columns: [{ id: "right", width: 123 }, { id: "left", width: 456 }],
+        rows: {
+          later: { order: 20, cells: { right: plain("金属"), left: plain("多余单元格") } },
+          earlier: { order: 10, cells: {
+            right: [{ text: "金属", marks: { bold: true } }, { text: "金属" }],
+            left: plain("其他金属"),
+          } },
+          untouched: { order: 30, cells: { left: plain("原样保留") } },
+        },
+        header_row: true, header_column: true,
+      },
+    },
+    { id: "below", content: plain("金属") },
+  );
+
+  it("scans cells in row/column order, retains multiple offsets, and never matches across cells", () => {
+    const tree = tableTree();
+    expect(findInTree(tree, "金属")).toEqual([
+      { blockId: "above", start: 0, end: 2 },
+      { blockId: "grid", cell: { rowId: "earlier", columnId: "right" }, start: 0, end: 2 },
+      { blockId: "grid", cell: { rowId: "earlier", columnId: "right" }, start: 2, end: 4 },
+      { blockId: "grid", cell: { rowId: "earlier", columnId: "left" }, start: 2, end: 4 },
+      { blockId: "grid", cell: { rowId: "later", columnId: "right" }, start: 0, end: 2 },
+      { blockId: "below", start: 0, end: 2 },
+    ]);
+    expect(findInTree(tree, "金属其他")).toHaveLength(0);
+  });
+
+  it("replaces just the chosen cell match, preserving marks, other matches, headers and dimensions", () => {
+    const tree = tableTree();
+    const match = findInTree(tree, "金属")[1];
+    const change = replaceMatches(tree, [match], "合金")!;
+    const next = applyEditorTransaction(tree, change);
+    const original = tree.by_id.grid.table!;
+    const replaced = next.by_id.grid.table!;
+    expect([...change.tableRows]).toEqual([["grid", ["earlier"]]]);
+    expect(replaced.rows.earlier.cells.right).toEqual([{ text: "合金", marks: { bold: true } }, { text: "金属" }]);
+    expect(replaced.rows.earlier.cells.left).toEqual(original.rows.earlier.cells.left);
+    expect(replaced.rows.later).toEqual(original.rows.later);
+    expect(replaced.columns).toEqual(original.columns);
+    expect(replaced.header_row).toBe(true);
+    expect(replaced.header_column).toBe(true);
+    expect(findInTree(next, "金属")).toHaveLength(5);
+  });
+
+  it("replaces all within each cell and both paragraphs in a single transaction", () => {
+    const tree = tableTree();
+    const change = replaceMatches(tree, findInTree(tree, "金属"), "")!;
+    expect([...change.tableRows]).toEqual([["grid", ["earlier", "later"]]]);
+    expect(change.mutations).toHaveLength(3);
+    const next = applyEditorTransaction(tree, change);
+    expect(findInTree(next, "金属")).toHaveLength(0);
+    expect(next.by_id.grid.table!.rows.earlier.cells).toEqual({ left: plain("其他") });
+    expect(next.by_id.grid.table!.rows.untouched).toEqual(tree.by_id.grid.table!.rows.untouched);
+    expect(textOf(next, "above")).toBe("");
+    expect(textOf(next, "below")).toBe("");
+  });
+});

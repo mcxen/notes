@@ -122,7 +122,7 @@ import { readEmbedDetails } from "./embed-details";
 import { FormatToolbar, type FormatState } from "./FormatToolbar";
 import { TitleField } from "./TitleField";
 import { FindBar, type FindRequest } from "./FindBar";
-import type { FindMatch } from "./find";
+import type { FindMatch, FindReplacement } from "./find";
 import { layout, type Item, type Rendered } from "./layout";
 import { PageFrame } from "./PageFrame";
 import { ColumnsFrame } from "./ColumnsFrame";
@@ -155,6 +155,7 @@ import {
   rowNear,
   editableWithin,
   focusAtEnd,
+  findFieldWithin,
   focusRange,
   placeCaretNear,
   rowsWithin,
@@ -955,22 +956,6 @@ export function DocumentEditor({
     );
   }, [toast]);
 
-  // A search hit opens the page at the line that matched: scrolled to, and lit
-  // for a moment. The wish is taken once the line is on screen.
-  const showFound = useCallback(() => {
-    const blockId = peekReveal(page.id);
-    const element = blockId ? blocksRef.current?.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(blockId)}"]`) : null;
-    if (!element) return;
-    clearReveal();
-    element.scrollIntoView({ block: "center" });
-    element.classList.add("is-found");
-    window.setTimeout(() => element.classList.remove("is-found"), 1800);
-  }, [page.id]);
-  useEffect(() => {
-    showFound();
-    return onReveal(showFound);
-  }, [rows, showFound]);
-
   /* ⌘F finds in the page, with the words selected in it, if any; ⌥⌘F — Ctrl+H
      off a Mac — finds and replaces. A page shown in another, or an older
      version of one, is not searched: the page around it is. Of the page and
@@ -1006,12 +991,12 @@ export function DocumentEditor({
   /* A word found under a folded toggle: the toggle is opened, as it would be
      by hand — for everyone, on a page that is written; here only, on one that
      is read. */
-  const showFoundIn = useCallback((found: FindMatch) => {
+  const unfoldTo = useCallback((blockId: string) => {
     const folded: string[] = [];
     const seen = new Set<string>();
-    for (let id = tree.by_id[found.blockId]?.parent_id; id && !seen.has(id); id = tree.by_id[id]?.parent_id) {
+    for (let id = tree.by_id[blockId]?.parent_id; id && !seen.has(id); id = tree.by_id[id]?.parent_id) {
       seen.add(id);
-      if (!openOf(tree.by_id[id])) folded.push(id);
+      if (tree.by_id[id]?.kind === "toggle" && !openOf(tree.by_id[id])) folded.push(id);
     }
     if (!folded.length) return;
     if (readOnly) {
@@ -1021,11 +1006,85 @@ export function DocumentEditor({
     execute({ mutations: folded.flatMap((id) => updateBlockFields(tree, id, { collapsed: false })?.mutations ?? []) });
   }, [execute, openOf, readOnly, tree]);
 
+  const showFoundIn = useCallback((match: FindMatch) => unfoldTo(match.blockId), [unfoldTo]);
+
+  // A quick-find result belongs to the main editor, not a peek or an embedded
+  // copy of its page. Leave the request pending while folded ancestors open.
+  useEffect(() => {
+    if (embed || historical || articleRef.current?.closest(".side-peek")) return;
+    const reveal = () => {
+      const wanted = peekReveal(page.id);
+      const root = blocksRef.current;
+      if (!wanted || !root) return;
+      // An expanded linked block is drawn as its page frame, not as its stored row.
+      const id = tree.by_id[wanted] ? wanted
+        : [...composite.rows].find(([, source]) => source === wanted)?.[0];
+      if (!id) return;
+      const key = CSS.escape(id);
+      const target = root.querySelector<HTMLElement>(`[data-block-id="${key}"], [data-frame-of="${key}"]`);
+      if (!target) {
+        unfoldTo(id);
+        return;
+      }
+      clearReveal();
+      target.scrollIntoView({ block: "center" });
+      target.classList.add("is-found");
+      window.setTimeout(() => target.classList.remove("is-found"), 1800);
+    };
+    reveal();
+    return onReveal(reveal);
+  }, [composite.rows, embed, historical, page.id, tree, unfoldTo]);
+
   /* Closed, the page selects the word the bar was on, as a browser's does. */
   const closeFind = useCallback((current: FindMatch | null) => {
     setFind(null);
-    if (current) selectRanges(blocksRef.current, [current]);
+    if (current) {
+      const field = findFieldWithin(blocksRef.current, current);
+      if (field) focusRange(field, current.start, current.end);
+    }
   }, []);
+
+  /* Apply text and cell replacements in one undo step. Table rows remain
+     independent writes, just like cell edits in SimpleTable. Refuse an
+     over-budget table before making any part of a Replace All. */
+  const replaceFound = useCallback((change: FindReplacement): boolean => {
+    if (readOnly || !platform) return false;
+    const live = workspace?.state.pages ?? pages;
+    const extra: WorkspaceMutation[] = [];
+    const owners = new Set<string>();
+    const text: EditorTransaction["mutations"] = [];
+    for (const mutation of change.mutations) {
+      if (mutation.action !== "put" || !change.tableRows.has(mutation.block.id)) {
+        text.push(mutation);
+        continue;
+      }
+      const owner = ownerOf(mutation.block.id);
+      const stored = live[owner]?.block_tree.by_id[mutation.block.id];
+      if (stored?.kind !== "table" || !mutation.block.table) return false;
+      const before = stored.table ?? normalizeSimpleTable(undefined);
+      const rows = change.tableRows.get(mutation.block.id)!;
+      const writes: TableWrite[] = rows.map((rowId) => ({
+        kind: "row", rowId, row: mutation.block.table!.rows[rowId],
+      }));
+      const size = tableBytes(applyTableWrites(before, writes));
+      if (size > TABLE_BYTE_BUDGET && size > tableBytes(before)) {
+        toast(t("This table is full — turn it into a database to keep adding to it."), "error");
+        return false;
+      }
+      owners.add(owner);
+      for (const write of writes) {
+        if (write.kind !== "row") continue;
+        extra.push({ type: "set", path: ["pages", owner, "block_tree", "by_id", mutation.block.id, "table", "rows", write.rowId], value: write.row });
+      }
+    }
+    for (const owner of owners) {
+      extra.push(
+        { type: "set", path: ["pages", owner, "updated_at"], value: new Date().toISOString() },
+        { type: "set", path: ["pages", owner, "updated_by"], value: platform.bootstrap.user.displayName },
+      );
+    }
+    return Boolean(write({ mutations: text }, { extra }));
+  }, [ownerOf, pages, platform, readOnly, toast, workspace, write]);
 
   // ⌘⇧C: copy as image — the selected blocks, else the paragraphs of the text
   // selection. It is left alone in the title and other fields.
@@ -3330,7 +3389,7 @@ export function DocumentEditor({
           tree={tree}
           readOnly={readOnly}
           request={find}
-          onReplace={(change) => execute(change)}
+          onReplace={replaceFound}
           onShow={showFoundIn}
           onClose={closeFind}
         />

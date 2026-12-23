@@ -839,6 +839,8 @@ export const SimpleTable = memo(function SimpleTable({
                       key={column.id}
                       data-row-index={rowIndex}
                       data-column-index={columnIndex}
+                      data-row-id={row.id}
+                      data-column-id={column.id}
                       className={[
                         "stbl__cell",
                         head(rowIndex, columnIndex) ? "is-head" : "",
