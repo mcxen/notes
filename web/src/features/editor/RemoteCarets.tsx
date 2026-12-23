@@ -30,6 +30,12 @@ export function RemoteCarets({ root }: { root: RefObject<HTMLDivElement | null> 
   useLayoutEffect(() => {
     const blocks = root.current;
     if (!blocks) return;
+    // In a local note there is normally no other caret. Do not measure every
+    // edit or watch a 5,000-block subtree just to paint an empty layer.
+    if (!presence.some((item) => item.online && item.userId !== me && item.state?.selection)) {
+      setDrawn((last) => last.length ? [] : last);
+      return;
+    }
     const nameOf = (userId: string) => {
       const member = Object.values(rosters).flatMap((space) => space.members).find((one) => one.id === userId);
       return member ? personName(member) : "Someone";

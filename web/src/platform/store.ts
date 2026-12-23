@@ -21,11 +21,11 @@ export interface RecordStore {
    *  snapshot. */
   versions?(scope: string, pageId: string): Promise<StoredRow[]>;
   /** Saves one write. Resolves to the record as saved, or null once it is removed. */
-  write(scope: string, write: RecordWrite): Promise<Record<string, unknown> | null>;
+  write(scope: string, write: RecordWrite, origin?: symbol): Promise<Record<string, unknown> | null>;
   /** Calls `listener` when saved records change for another reason than this
    *  window's own writes: with the records that changed, or with null when the
    *  store cannot say which, so the scope has to be read again. */
-  onChange(listener: (changes: RowChange[] | null) => void): () => void;
+  onChange(listener: (changes: RowChange[] | null) => void, origin?: symbol): () => void;
 }
 
 /** The store this window saves to. */

@@ -289,7 +289,7 @@ export function Sidebar() {
   const folded = useFold();
 
   const asideRef = useRef<HTMLElement | null>(null);
-  const settingsRef = useRef<HTMLButtonElement | null>(null);
+  const settingsAnchor = useRef<AnchorRect | null>(null);
   const trashRef = useRef<HTMLButtonElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -374,9 +374,23 @@ export function Sidebar() {
     updateExpanded((current) => (above.every((id) => current.has(id)) ? current : new Set([...current, ...above])));
   }, [pages, selectedPageId, updateExpanded]);
 
-  useLayoutEffect(() => {
-    if (!selectedPageId) return;
-    scrollRef.current?.querySelector(`[data-page-id="${CSS.escape(selectedPageId)}"]`)?.scrollIntoView({ block: "nearest" });
+  useEffect(() => {
+    const root = scrollRef.current;
+    const row = selectedPageId ? root?.querySelector(`[data-page-id="${CSS.escape(selectedPageId)}"]`) : null;
+    if (!root || !row) return;
+    // Revealing a sidebar row that is already visible used to force layout
+    // of the entire app in the middle of the document's mount.
+    if (typeof IntersectionObserver === "undefined") {
+      const frame = requestAnimationFrame(() => row.scrollIntoView({ block: "nearest" }));
+      return () => cancelAnimationFrame(frame);
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry) return;
+      observer.disconnect();
+      if (entry.intersectionRatio < 1 && root.contains(row)) row.scrollIntoView({ block: "nearest" });
+    }, { root, threshold: 1 });
+    observer.observe(row);
+    return () => observer.disconnect();
   }, [selectedPageId, view]);
 
   /* Dragging the seam writes straight to the DOM variable and only commits the
@@ -572,7 +586,15 @@ export function Sidebar() {
         </button>
       </Tooltip>
       <Tooltip label={t("Settings")} placement="top-start">
-        <button type="button" ref={settingsRef} className="icon-btn" aria-label={t("Settings")} onClick={() => { if (isMyGo()) void Connections.openSettings("general"); else setSettingsOpen(true); }}>
+        <button type="button" className="icon-btn" aria-label={t("Settings")} onClick={(event) => {
+          if (isMyGo()) void Connections.openSettings("general");
+          else {
+            // Take its anchor on open, not in each sidebar render. Retain it
+            // for the menu's normal exit animation as well.
+            settingsAnchor.current = rectOf(event.currentTarget);
+            setSettingsOpen(true);
+          }
+        }}>
           <Settings size={16} />
         </button>
       </Tooltip>
@@ -901,7 +923,7 @@ export function Sidebar() {
 
       <Popover
         open={settingsOpen}
-        anchor={settingsRef.current ? rectOf(settingsRef.current) : null}
+        anchor={settingsAnchor.current}
         placement="top-start"
         label={t("Settings")}
         onDismiss={() => setSettingsOpen(false)}

@@ -121,6 +121,22 @@ export function routeTransaction(
   options: RouteOptions,
 ): WorkspaceMutation[] {
   const before = composite.tree;
+  // Editing one existing paragraph without changing its place cannot carry
+  // any descendants into another page. In particular, a row lifted into an
+  // in-place page must still be written to its owner, with a local parent.
+  const change = transaction.mutations.length === 1 ? transaction.mutations[0] : undefined;
+  if (!options.cut && change?.action === "put") {
+    const block = change.block;
+    const old = before.by_id[block.id];
+    const holder = composite.owner.get(block.id);
+    if (holder && old && old.kind === block.kind && block.kind !== "page" && old.parent_id === block.parent_id) {
+      return [
+        { type: "set", path: bodyPath(holder, block.id), value: { ...structuredClone(block), parent_id: block.parent_id === holder ? null : block.parent_id } },
+        { type: "set", path: ["pages", holder, "updated_at"], value: options.now },
+        { type: "set", path: ["pages", holder, "updated_by"], value: options.author },
+      ];
+    }
+  }
   const after = applyEditorTransaction(before, transaction);
   const isNewPage = (id: string) => after.by_id[id]?.kind === "page" && !before.by_id[id];
   const isBlockPage = (id: string | null | undefined): id is string => Boolean(id && (composite.rows.has(id) || isNewPage(id)));

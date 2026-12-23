@@ -55,6 +55,22 @@ export function findFieldWithin(root: HTMLElement | null, match: FindMatch): HTM
   return null;
 }
 
+/** Many highlights must not run a whole-editor selector per match. Build the
+ * lookup for a single paint (not across React commits); the closest editor
+ * owns a field even if another editor displays the same block ID. */
+export function findFieldsWithin(root: HTMLElement | null): (match: FindMatch) => HTMLElement | null {
+  const fields = new Map<string, HTMLElement>();
+  if (root) for (const field of root.querySelectorAll<HTMLElement>(".block__editable, td[data-row-id][data-column-id] .stbl__text")) {
+    if (!ownedBy(root, field)) continue;
+    const blockId = field.closest<HTMLElement>("[data-block-id]")?.dataset.blockId;
+    if (!blockId) continue;
+    const cell = field.matches(".stbl__text") ? field.closest<HTMLElement>("td[data-row-id][data-column-id]") : null;
+    const key = JSON.stringify([blockId, cell?.dataset.rowId, cell?.dataset.columnId]);
+    if (!fields.has(key)) fields.set(key, field);
+  }
+  return (match) => fields.get(JSON.stringify([match.blockId, match.cell?.rowId, match.cell?.columnId])) ?? null;
+}
+
 /** Selects text in blocks again — a caret, or a selection across blocks —
  *  among `root`'s own blocks, or anywhere on the page when the place's editor
  *  is not known (`null`). Answers the first block's editable, or null when a
@@ -159,6 +175,16 @@ export function selectedBlockRanges(root: HTMLElement): BlockTextRange[] {
   if (!selection?.rangeCount || selection.isCollapsed) return [];
   const range = selection.getRangeAt(0);
   if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return [];
+  // Extending a selection inside one paragraph should cost only that
+  // paragraph, not every editable in a long document.
+  const single = editableFromNode(range.commonAncestorContainer);
+  if (single) {
+    const blockId = blockIdForEditable(single);
+    if (!blockId || !ownedBy(root, single)) return [];
+    const start = rangeToOffset(single, range.startContainer, range.startOffset);
+    const end = rangeToOffset(single, range.endContainer, range.endOffset);
+    return start === end ? [] : [{ blockId, start, end }];
+  }
   const ranges: BlockTextRange[] = [];
   for (const editable of root.querySelectorAll<HTMLElement>(".block__editable")) {
     if (!ownedBy(root, editable)) continue;

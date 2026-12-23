@@ -6,7 +6,7 @@ import type { BlockTree } from "../../core/types";
 import { t } from "../../i18n";
 import { applyEditorTransaction } from "./editor-commands";
 import { FIND_DEFAULTS, findInText, findInTree, replaceMatches, type FindMatch, type FindOptions, type FindReplacement } from "./find";
-import { domRangeIn, findFieldWithin } from "./selection";
+import { domRangeIn, findFieldsWithin, findFieldWithin } from "./selection";
 
 /** What opens the bar: the words selected in the page, and whether the
  *  replace row is asked for. `n` changes each time, so that asking again
@@ -84,23 +84,21 @@ export function FindBar({
   }, [readOnly, request]);
 
   useLayoutEffect(() => {
-    const lines = new Map<string, HTMLElement | null>();
-    const lineOf = (found: FindMatch) => {
-      const key = JSON.stringify([found.blockId, found.cell?.rowId, found.cell?.columnId]);
-      if (!lines.has(key)) lines.set(key, findFieldWithin(root.current, found));
-      return lines.get(key) ?? null;
-    };
-    if (paintable()) {
-      const others: Range[] = [];
+    const paint = paintable();
+    const lineOf = paint && matches.length > 8
+      ? findFieldsWithin(root.current)
+      : (found: FindMatch) => findFieldWithin(root.current, found);
+    if (paint) {
+      const others = new Highlight();
       let now: Range | null = null;
       matches.forEach((found, at) => {
         const line = lineOf(found);
         if (!line) return;
         const range = domRangeIn(line, found.start, found.end);
         if (at === current) now = range;
-        else others.push(range);
+        else others.add(range);
       });
-      CSS.highlights.set(MATCH, new Highlight(...others));
+      CSS.highlights.set(MATCH, others);
       CSS.highlights.set(CURRENT, new Highlight(...(now ? [now] : [])));
     }
     if (!match || !wantsScroll.current) return;

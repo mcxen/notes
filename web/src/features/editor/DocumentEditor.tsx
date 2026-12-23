@@ -80,6 +80,7 @@ import { MARKS } from "./marks";
 import { clearReveal, onReveal, peekReveal } from "../quickfind/reveal";
 import { copyBlocksAsImage } from "./copy-image";
 import { runInTerminal } from "./run-code";
+import { RowHints } from "./RowHints";
 import { BlockRow, type BlockActions, type LinkLine } from "./BlockRow";
 import {
   appendFragment,
@@ -206,6 +207,8 @@ import {
   useClipboardQueue,
 } from "./clipboard-store";
 import { t, tp } from "../../i18n";
+
+const LINK_MARKS = { page: <PageIcon size={16} />, database: <DatabaseIcon size={16} /> };
 
 /* The icon and cover pickers are loaded the first time one opens. */
 const IconPicker = lazy(() => import("./IconPicker").then((module) => ({ default: module.IconPicker })));
@@ -382,7 +385,7 @@ export function DocumentEditor({
   /* A drag from a press in the page: across words from `start`, until it
      reaches a line with none, and from then on across whole lines, from
      `from` to the line it last reached (`blocks`). */
-  const pointerSelection = useRef<{ start: DomCaretPoint | null; from: string; crossed: boolean; blocks: string | null } | null>(null);
+  const pointerSelection = useRef<{ start: DomCaretPoint | null; field: Element | null; from: string; crossed: boolean; blocks: string | null; x: number; y: number } | null>(null);
   /* True from a press in the text until its release. The format toolbar waits
      for the release, as Notion's does — shown mid-drag it jumps about under the
      pointer and covers the very lines being selected. */
@@ -814,11 +817,12 @@ export function DocumentEditor({
     const whole = !editable && Boolean(target?.closest(".block__rule"));
     if (!editable && !whole) return;
     pointerDown.current = true;
-    // Block handles stay out of the way while text is being selected; shown,
-    // the hovered block's handle chases the pointer down the page.
-    root.classList.add("is-selecting");
-    const start = editable ? caretPointFromViewport(root, event.clientX, event.clientY) : null;
-    if (start || whole) pointerSelection.current = { start, from: start?.blockId ?? row.dataset.blockId ?? "", crossed: false, blocks: null };
+    // The browser places a caret on a click without any geometry reads here.
+    // Remember the host; a drag that actually crosses hosts needs an anchor.
+    pointerSelection.current = {
+      start: null, field: editable ?? null, from: row.dataset.blockId ?? "",
+      crossed: false, blocks: null, x: event.clientX, y: event.clientY,
+    };
   }, [selectedSet]);
 
   useEffect(() => {
@@ -838,8 +842,30 @@ export function DocumentEditor({
       /* Words can be selected only between lines of words. Over a line with
          none — a page's row, a divider — the selection becomes the lines
          themselves, as Notion's does, from the line the press began on. */
-      const row = rowNear(root, event.clientY);
+      // A click only sets the caret. Avoid restyling every handle on press
+      // and release unless the pointer actually starts selecting text.
+      if (!root.classList.contains("is-selecting") && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) >= 3) {
+        root.classList.add("is-selecting");
+      }
+      // Most moves hit a row directly. Only gaps and gutters need the
+      // nearest-row fallback, which also handles a drag beyond the page.
+      const hit = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>(".block[data-block-id]");
+      const row = hit?.closest(".blocks") === root ? hit : rowNear(root, event.clientY);
       const over = row?.dataset.blockId;
+      if (over === drag.from && !drag.crossed && !drag.blocks) return;
+      if (drag.field && !drag.start) {
+        // The native range already remembers where the press began, even if
+        // the pane scrolled since. Fall back to a hit-test on WebViews that
+        // do not expose that anchor yet.
+        const selection = window.getSelection();
+        if (selection?.anchorNode && drag.field.contains(selection.anchorNode)) {
+          drag.start = { node: selection.anchorNode, offset: selection.anchorOffset, blockId: drag.from };
+        } else {
+          const point = caretPointFromViewport(root, drag.x, drag.y);
+          if (point?.blockId !== drag.from) return;
+          drag.start = point;
+        }
+      }
       // A picture's or a file's caption is words, but the line is the picture.
       const wordless = Boolean(over && (!editableWithin(root, over) || row?.querySelector(":scope > .block__content > .block__media")));
       if (!drag.start || drag.blocks || (over && over !== drag.from && wordless)) {
@@ -1795,7 +1821,7 @@ export function DocumentEditor({
   /** The links to a page from outside where it lives — the one count, the
    *  same wherever it is drawn: on its mark, in its backlinks, in the page
    *  list. A block is a page, and counts the same way. */
-  const linksOf = useCallback((id: string): BlockReference[] => (
+  const linksOf = useCallback((id: string): readonly BlockReference[] => (
     outsideLinks(references, id, pages[id] ? homeOf(pages, id) : ownerOf(id))
   ), [ownerOf, pages, references]);
 
@@ -2592,19 +2618,23 @@ export function DocumentEditor({
      page it links — a block is a page: its mark and count at the start of
      the line, its name after them. Read against the workspace as it is this
      render. */
+  const foldedRows = useMemo(() => new WeakMap<Block, LinkLine>(), []);
   const linkLineOf = (block: Block): LinkLine | undefined => {
     if (block.kind !== "text") return undefined;
     const link = soleLink(block.content);
     if (!link || link.expanded) return undefined;
     const view = mentionDescriber(() => pages, undefined, shownPages)(link);
     const target = link.page_id;
-    return {
-      target,
-      label: view.label,
-      mark: view.icon || (view.glyph === "database" ? <DatabaseIcon size={16} /> : <PageIcon size={16} />),
-      count: view.state === "missing" ? 0 : linksOf(target).length,
-      still: Boolean(view.state),
-    };
+    const mark = view.icon || LINK_MARKS[view.glyph === "database" ? "database" : "page"];
+    const count = view.state === "missing" ? 0 : linksOf(target).length;
+    const still = Boolean(view.state);
+    // Preserve the memoized row when its link still displays the same
+    // thing; renames, icons, backlinks and availability still redraw it.
+    const held = foldedRows.get(block);
+    if (held && held.target === target && held.label === view.label && held.mark === mark && held.count === count && held.still === still) return held;
+    const line = { target, label: view.label, mark, count, still };
+    foldedRows.set(block, line);
+    return line;
   };
 
   const renderRow = (row: Rendered, lineMarks: number, frames: number) => (
@@ -2789,7 +2819,7 @@ export function DocumentEditor({
   const blocksContainer = (
     <div
       ref={blocksRef}
-      className={`blocks${readOnly ? " is-read-only" : ""}`}
+      className={`blocks${readOnly ? " is-read-only" : ""}${rows.length >= 512 ? " blocks--long" : ""}`}
       onPointerDown={(event) => {
         beginBlockMove(event);
         beginPointerSelection(event);
@@ -2825,6 +2855,7 @@ export function DocumentEditor({
     >
       {/* Shown in another page untitled, its first line is its frame's. */}
       {renderItems(items, embed && !page.title ? 1 : 0)}
+      <RowHints root={blocksRef} />
       {historical ? null : <RemoteCarets root={blocksRef} />}
     </div>
   );

@@ -17,6 +17,7 @@ export class Plane {
   private stop: () => void = () => {};
   private refreshing = Promise.resolve();
   private closed = false;
+  private readonly origin = Symbol('plane');
   /** The pages whose history has been read, for a store that keeps history out
    *  of its snapshot (the desktop app's: it is most of a vault's bytes). */
   private historyOf = new Map<string, Promise<void>>();
@@ -28,7 +29,7 @@ export class Plane {
     plane.stop = store.onChange(changes => {
       if (changes === null) void plane.refresh().catch(console.error);
       else plane.apply(changes);
-    });
+    }, plane.origin);
     try {
       await plane.refresh();
       return plane;
@@ -86,7 +87,7 @@ export class Plane {
     this.project();
     const run = async () => {
       try {
-        const value = await this.store.write(this.scope, write);
+        const value = await this.store.write(this.scope, write, this.origin);
         // The record as the store saved it is what the plane now holds, so the
         // pending write can go without a re-read.
         this.commit(write, value);

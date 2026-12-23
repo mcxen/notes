@@ -119,7 +119,9 @@ function linksIn(tree: BlockTree): Links {
   const targets = new Map<string, string[]>();
   const link = (target: string, paragraphId: string) => {
     const paragraphs = targets.get(target) ?? [];
-    if (!paragraphs.includes(paragraphId)) paragraphs.push(paragraphId);
+    // Each block is visited once; duplicate mentions in a paragraph are
+    // adjacent in this target's list, even when other targets intervene.
+    if (paragraphs.at(-1) !== paragraphId) paragraphs.push(paragraphId);
     targets.set(target, paragraphs);
   };
   // In reading order, so a page's links list the way their page reads.
@@ -145,14 +147,20 @@ export function homeOf(pages: Record<string, NotePage>, id: string): string | nu
   return pages[id]?.parent_id ?? null;
 }
 
+type LinkIndex = ReadonlyMap<string, readonly BlockReference[]>;
+const outsideByIndex = new WeakMap<LinkIndex, Map<string, { home: string | null; links: readonly BlockReference[] }>>();
+
 /** The links to a page from outside `home`, where it lives — and never from
  *  the page itself. */
-export function outsideLinks(
-  references: ReadonlyMap<string, readonly BlockReference[]>,
-  id: string,
-  home: string | null,
-): BlockReference[] {
-  return (references.get(id) ?? []).filter((reference) => reference.pageId !== home && reference.pageId !== id);
+export function outsideLinks(references: LinkIndex, id: string, home: string | null): readonly BlockReference[] {
+  // Only indexes we built (immutable snapshots) have a cache. All link rows
+  // naming the same page share its list instead of each filtering it anew.
+  const cache = outsideByIndex.get(references);
+  const held = cache?.get(id);
+  if (held && held.home === home) return held.links;
+  const links = (references.get(id) ?? []).filter((reference) => reference.pageId !== home && reference.pageId !== id);
+  cache?.set(id, { home, links });
+  return links;
 }
 
 /** The pages that link to a page from outside where it lives: by a mention,
@@ -205,6 +213,7 @@ export function referenceIndex(pages: Record<string, NotePage>): ReadonlyMap<str
       index.set(target, references);
     }
   }
+  outsideByIndex.set(index, new Map());
   indexes.set(pages, index);
   return index;
 }

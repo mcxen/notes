@@ -34,10 +34,12 @@ export type StoredRecord = { scope: string; collection: string; id: string; valu
 const events = new EventTarget();
 const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('open-notes-changes');
 channel?.addEventListener('message', () => events.dispatchEvent(new Event('change')));
-export function changed(): void { events.dispatchEvent(new Event('change')); channel?.postMessage('change'); }
-export function onChange(listener: () => void): () => void {
-  events.addEventListener('change', listener);
-  return () => events.removeEventListener('change', listener);
+// A window-local origin is deliberately not sent through BroadcastChannel.
+export function changed(origin?: symbol): void { events.dispatchEvent(Object.assign(new Event('change'), { origin })); channel?.postMessage('change'); }
+export function onChange(listener: (origin?: symbol) => void): () => void {
+  const receive = (event: Event) => listener((event as Event & { origin?: symbol }).origin);
+  events.addEventListener('change', receive);
+  return () => events.removeEventListener('change', receive);
 }
 export async function readRecords(): Promise<StoredRecord[]> {
   const db = await database();

@@ -4,7 +4,7 @@ import type { RecordWrite } from './records';
 import type { RecordStore } from './store';
 import { changed, committed, database, mergePatch, onChange, readRecords, requested } from './storage';
 
-async function persist(scope: string, write: RecordWrite): Promise<Record<string, unknown> | null> {
+async function persist(scope: string, write: RecordWrite, origin?: symbol): Promise<Record<string, unknown> | null> {
   const db = await database();
   const transaction = db.transaction('records', 'readwrite');
   const done = committed(transaction);
@@ -23,7 +23,7 @@ async function persist(scope: string, write: RecordWrite): Promise<Record<string
     store.put({ scope, collection: write.collection, id: write.id, value });
   }
   await done;
-  changed();
+  changed(origin);
   return value;
 }
 
@@ -34,7 +34,9 @@ export const browserStore: RecordStore = {
       .map(({ collection, id, value }) => ({ collection, id, value }));
   },
   write: persist,
-  onChange(listener) {
-    return onChange(() => listener(null));
+  onChange(listener, origin) {
+    // The originating plane already receives exactly the committed record.
+    // Peers, other tabs and full restores still invalidate their snapshots.
+    return onChange(source => { if (!origin || origin !== source) listener(null); });
   },
 };

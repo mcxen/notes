@@ -198,13 +198,17 @@ export const SimpleTable = memo(function SimpleTable({
   useLayoutEffect(() => {
     const element = stblRef.current;
     if (!element) return;
-    const measure = () => {
-      const next = Math.floor(element.getBoundingClientRect().width);
-      setContainerWidth((current) => (current === next ? current : next));
-    };
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
+    const width = (px: number) => setContainerWidth(Math.floor(px));
+    // ResizeObserver delivers the initial width after layout as well. Reading
+    // the DOM during each table's mount interleaves layout with subsequent
+    // paragraphs writing rich text: many full-page layouts in a single frame.
+    if (typeof ResizeObserver === "undefined") {
+      width(element.getBoundingClientRect().width);
+      return;
+    }
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) width(entry.contentRect.width);
+    });
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
@@ -683,7 +687,11 @@ export const SimpleTable = memo(function SimpleTable({
 
   /* Where the hovered row is, for its grip: measured from the drawn rows. */
   const [rowBoxes, setRowBoxes] = useState<Array<{ top: number; height: number }>>([]);
+  // Row geometry draws a grip, a dragged row/column or a selection. Passive
+  // tables (including ones far below the viewport) need none of it.
+  const needsRowBoxes = Boolean(hover || menu || moving || range);
   useLayoutEffect(() => {
+    if (!needsRowBoxes) return;
     const table = frameRef.current?.querySelector(".stbl__table");
     if (!table) return;
     const measure = () => {
@@ -694,10 +702,11 @@ export const SimpleTable = memo(function SimpleTable({
       }));
     };
     measure();
+    if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
     observer.observe(table);
     return () => observer.disconnect();
-  }, [grid, widths.join(",")]);
+  }, [grid, widths.join(","), needsRowBoxes]);
 
   const menuRowIndex = menu?.kind === "row" ? grid.rows.findIndex((row) => row.id === menu.rowId) : -1;
   const menuColumnIndex = menu?.kind === "column" ? grid.columns.findIndex((column) => column.id === menu.columnId) : -1;

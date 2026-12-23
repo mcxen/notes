@@ -243,6 +243,9 @@ export function recordsOfPath(state: WorkspaceState, path: readonly string[]): R
   if (root !== "pages" || !id) return [];
   const page = state.pages[id];
   if (path[2] === "block_tree" && path[3] === "by_id" && path[4]) return [{ collection: "blocks", id: blockRecordId(id, path[4]) }];
+  // A metadata write changes just the page record: do not enumerate a long
+  // body (twice per mutation) merely to discard every block reference.
+  if (path.length > 2 && path[2] !== "block_tree") return [{ collection: "pages", id }];
   const blocks = page ? Object.keys(page.block_tree.by_id).map((blockId) => ({ collection: "blocks" as const, id: blockRecordId(id, blockId) })) : [];
   if (path[2] === "block_tree") return blocks;
   if (path.length === 2) return [{ collection: "pages", id }, ...blocks];

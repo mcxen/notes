@@ -2627,6 +2627,16 @@ kbd {
   flex-direction: column;
 }
 
+/* Isolate layout but never skip the text or its controls: headless Chromium
+   omitted distant textboxes and their values from the accessibility tree
+   with content-visibility:auto. Layout containment (no paint/size
+   containment) doesn't clip margin controls or estimate a paragraph's size. */
+@media screen {
+  .blocks--long > .block--plain-root:not(:hover, :focus-within, .is-selected, .is-dragging, [data-drop]) {
+    contain: layout style;
+  }
+}
+
 /* The others on the page: their caret, their name at it and what they
    select, in their avatar's colour (RemoteCarets). */
 .remote-carets {
@@ -3748,6 +3758,26 @@ pre.block__editable {
   opacity: 1;
 }
 
+/* Two passive glyphs per row. CSS keeps the labelled button and its hit
+   area, without mounting the same SVG subtrees thousands of times. */
+.block__add::before, .block__handle::before {
+  content: "";
+  pointer-events: none;
+}
+.block__add::before {
+  width: 12px;
+  height: 12px;
+  background: linear-gradient(currentColor, currentColor) center / 2px 100% no-repeat,
+              linear-gradient(currentColor, currentColor) center / 100% 2px no-repeat;
+}
+.block__handle::before {
+  width: 8px;
+  height: 12px;
+  background: radial-gradient(circle at 2px 2px, currentColor 1.05px, transparent 1.3px) 0 0 / 4px 4px;
+}
+@media (forced-colors: active) {
+  .block__add::before, .block__handle::before { forced-color-adjust: none; color: ButtonText; }
+}
 .block__add:hover {
   background: var(--fill-hover);
   color: var(--ink-3);

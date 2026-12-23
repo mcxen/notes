@@ -150,7 +150,7 @@ it("searches table cells on a read-only page and does not expose replacement", a
 it("paints the current cell's range and returns selection to that cell when Find closes", async () => {
   const highlights = new Map<string, Range[]>();
   vi.stubGlobal("CSS", Object.assign(Object.create(CSS), { highlights }));
-  vi.stubGlobal("Highlight", class extends Array<Range> {});
+  vi.stubGlobal("Highlight", class extends Array<Range> { add(range: Range) { this.push(range); return this; } });
   {
     await openFind("metal");
     click('.findbar [aria-label="Next match"]');
