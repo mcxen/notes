@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.15
+
+### 中文
+
+- 全局搜索（⌘K / Ctrl+K）可以找到缩进段落和折叠块里的正文，关键词也可以分别出现在标题和正文中。打开命中项会展开折叠目录并定位到对应段落。
+- 移入废纸篓的页面及其子页不再出现在搜索结果或最近页面中；混合语言文本中的关键词会在原文中正确高亮。
+- 页内查找（⌘F / Ctrl+F）支持普通表格的单元格。可以逐项跳转、替换一项或全部替换；全部替换可以一次撤销，且保留单元格格式。只读页面仍可查找，但不会被更改。
+
+### English
+
+- Quick Find (⌘K / Ctrl+K) now searches indented and folded content. Query words can span the page title and body. Opening a matching paragraph expands its folded ancestors and takes you to the match.
+- Trashed pages and their descendants are excluded from both search and recent pages. Highlights now align with the original text in mixed-language notes.
+- Find in page (⌘F / Ctrl+F) now includes simple table cells. Step through matches, replace one or replace all in a single undoable action without losing cell formatting. Read-only pages remain searchable but cannot be changed.
+
 ## 0.1.14
 
 ### 中文
