@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.16
+
+### 中文
+
+- **长文档性能**：减少编辑器重复布局、工具提示和图标节点的创建；保留全部文本、表格及无障碍编辑控件。优化大型页面上的选择、查找和侧栏定位。
+- **本地保存**：普通正文编辑仅更新变更的块和相关元数据，避免 IndexedDB 提交后重复读取整个笔记库；跨窗口同步、结构变更和原子写入机制保持不变。
+- 在同一 Linux Chromium 测试环境的 5000 块合成文档中，打开时间由 18.45 秒缩短到 11.36 秒，输入到本地保存完成的中位时间由 3.09 秒缩短到 1.09 秒。实际桌面环境和文档内容会影响结果。
+
+### English
+
+- **Long-document performance**: Reduce repeated editor layout, tooltip and icon rendering while preserving text, tables and accessible edit controls. Improve selection, find and sidebar positioning on large pages.
+- **Local saves**: Ordinary body edits update the changed block and metadata, avoiding redundant whole-vault reads after IndexedDB commits. Cross-window synchronization, structural edits and atomic writes are preserved.
+- In a controlled Linux Chromium test with a synthetic 5,000-block document, opening time fell from 18.45 s to 11.36 s and median typing-to-local-save time fell from 3.09 s to 1.09 s. Native desktop results and document complexity will vary.
+
 ## 0.1.15
 
 ### 中文
